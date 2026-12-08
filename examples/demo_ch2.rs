@@ -23,7 +23,11 @@ fn main() {
     bits.write_bits(u64::from(pos_q.encode(100.0)), 16);
     bits.write_bits(87, 7); // health
     bits.write_bool(true); // alive
-    println!("bit-level : {} bits ({} bytes)", bits.bit_len(), bits.byte_len());
+    println!(
+        "bit-level : {} bits ({} bytes)",
+        bits.bit_len(),
+        bits.byte_len()
+    );
 
     let (packed, bit_len) = bits.into_bytes();
     let mut r = BitReader::new(&packed, bit_len).unwrap();
