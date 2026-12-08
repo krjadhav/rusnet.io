@@ -147,6 +147,17 @@ impl Reassembler {
         self.in_flight.len()
     }
 
+    /// For a sequence in flight, returns `(fragment count, received flags)`.
+    /// Returns `None` for unknown or already-completed sequences.
+    pub fn received_ids(&self, sequence: u32) -> Option<(u8, Vec<bool>)> {
+        self.in_flight.get(&sequence).map(|e| {
+            (
+                e.fragments.len() as u8,
+                e.fragments.iter().map(Option::is_some).collect(),
+            )
+        })
+    }
+
     /// Feeds one fragment packet. `tick` is an abstract timestamp; it only
     /// needs to be monotonically non-decreasing.
     pub fn insert(&mut self, packet: &[u8], tick: u64) -> Result<Reassembly, FragmentError> {
@@ -496,7 +507,8 @@ mod proptests {
             let mut completions = 0;
             let mut out = None;
             for (i, p) in frags.iter().enumerate() {
-                for pass in 0..=((dup_mask >> i) & 1) {
+                // i can exceed 63; wrap the mask instead of shifting out.
+                for pass in 0..=((dup_mask >> (i % 64)) & 1) {
                     match r.insert(p, pass).unwrap() {
                         Reassembly::Complete(d) => {
                             completions += 1;

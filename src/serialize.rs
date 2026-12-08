@@ -145,9 +145,12 @@ impl Quantizer {
     /// Encodes `value` as an unsigned integer in `0..=2^bits - 1`.
     pub fn encode(&self, value: f32) -> u32 {
         let clamped = value.clamp(self.min, self.max);
-        let t = (clamped - self.min) / (self.max - self.min);
+        // f64 intermediate: for bits > 20 the product t * levels exceeds
+        // f32's 24-bit mantissa and the rounding error eats the half-step
+        // bound.
+        let t = (clamped - self.min) as f64 / (self.max - self.min) as f64;
         let levels = (1u64 << self.bits) - 1;
-        (t * levels as f32).round() as u32
+        (t * levels as f64).round() as u32
     }
 
     /// Decodes an integer produced by [`Quantizer::encode`].
@@ -286,7 +289,10 @@ mod proptests {
             let q = Quantizer::new(min, max, bits).unwrap();
             let v = min + t * span;
             let err = (q.decode(q.encode(v)) - v).abs();
-            prop_assert!(err <= q.max_error() * 1.01 + 1e-4, "err={err} bound={}", q.max_error());
+            // Budget: half a quantization step, plus one ulp of f32 at the
+            // magnitude of the output (the decode result is an f32).
+            let ulp = f32::EPSILON * min.abs().max(max.abs());
+            prop_assert!(err <= q.max_error() * 1.01 + ulp, "err={err} bound={}", q.max_error());
         }
     }
 }
