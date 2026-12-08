@@ -1,0 +1,32 @@
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "rusnet"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+description = "A game network protocol in Rust: bit-level serialization, fragmentation, reliability, and client/server sessions over UDP (with an optional QUIC DATAGRAM transport)."
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+# bitcode-backed serializer, benched against the built-in bit-packer.
+bitcode = ["dep:bitcode"]
+# QUIC DATAGRAM (RFC 9221) transport via quinn.
+quic = ["dep:quinn", "dep:tokio", "dep:rustls", "dep:rcgen"]
+
+[dependencies]
+thiserror = "2"
+rand = "0.9"
+rand_chacha = "0.9"
+bitcode = { version = "0.6", optional = true }
+quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+tokio = { version = "1", optional = true, features = ["rt", "net", "time", "macros"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.13", optional = true }
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+proptest = "1"
