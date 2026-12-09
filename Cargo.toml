@@ -7,7 +7,7 @@ name = "rusnet"
 version = "0.8.0"
 edition = "2024"
 rust-version = "1.85"
-description = "A game network protocol in Rust: bit-level serialization, fragmentation, reliability, and client/server sessions over UDP (with an optional QUIC DATAGRAM transport)."
+description = "A game networking protocol in Rust with bit-packed packets, reliable ordered messages, and client/server sessions over UDP."
 license = "MIT OR Apache-2.0"
 
 [features]
