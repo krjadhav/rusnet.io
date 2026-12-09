@@ -17,4 +17,5 @@ pub mod block;
 pub mod chaos;
 pub mod fragment;
 pub mod packet;
+pub mod reliable;
 pub mod serialize;
