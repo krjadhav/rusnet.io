@@ -12,12 +12,12 @@ with property-based round-trip testing and a deterministic chaos harness
 
 ## Chapters
 
-- [ ] 1. Reading and Writing Packets
-- [ ] 2. Serialization Strategies
-- [ ] 3. Packet Fragmentation and Reassembly
-- [ ] 4. Sending Large Blocks of Data
-- [ ] 5. Reliable Ordered Messages
-- [ ] 6. Client/Server Connections
+- [x] 1. Reading and Writing Packets
+- [x] 2. Serialization Strategies
+- [x] 3. Packet Fragmentation and Reassembly
+- [x] 4. Sending Large Blocks of Data
+- [x] 5. Reliable Ordered Messages
+- [x] 6. Client/Server Connections
 
 ## Feature flags
 
@@ -25,6 +25,15 @@ with property-based round-trip testing and a deterministic chaos harness
 |-----------|-----------------------------------------------------|
 | `bitcode` | `bitcode`-backed serializer for benchmarks          |
 | `quic`    | QUIC DATAGRAM transport via `quinn`                 |
+
+## QUIC comparison
+
+Loopback medians over 11 trials at v0.8.0, with one message acknowledged at a time and seeded application-level loss.
+| Workload | Raw UDP | QUIC DATAGRAM | Faster |
+|---|---:|---:|---|
+| Cold first byte | 0.101 ms | 1.474 ms | UDP |
+| 1,000 reliable 8-byte messages | 19.14 ms | 51.72 ms | UDP |
+| 256 KiB block, 10% loss | 4.81 ms | 12.31 ms | UDP |
 
 ## License
 
