@@ -17,8 +17,6 @@
 //! packets may be unacknowledged at once (the send buffer enforces far
 //! less in practice).
 
-use std::collections::HashMap;
-
 use thiserror::Error;
 
 /// Message type byte for reliable-ordered packets.
@@ -34,6 +32,10 @@ pub const RELIABLE_HEADER_LEN: usize = 1 + 2 + 2 + 4 + 1;
 
 /// Maximum messages awaiting acknowledgement before `send` refuses.
 pub const MAX_UNACKED: usize = 4096;
+
+/// Maximum out-of-order messages buffered ahead of the delivery watermark.
+/// Packets further ahead are dropped and recovered by retransmission.
+pub const MAX_PENDING: usize = 1024;
 
 /// Errors from reliable endpoints.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -70,7 +72,16 @@ struct SentMessage {
     retries: u32,
 }
 
+type PendingRing = Box<[Option<(u16, Vec<u8>)>]>;
+type UnackedRing = Box<[Option<(u16, SentMessage)>]>;
+
 /// One end of a reliable ordered message stream.
+///
+/// Both message tables are fixed-size rings indexed by `seq % capacity`
+/// with the full sequence stored per slot, so lookups are one array access
+/// instead of a hash probe. `unacked_live` lists occupied send slots in
+/// send order (oldest first), which keeps ack sweeps proportional to the
+/// number of outstanding messages rather than the ring size.
 #[derive(Debug)]
 pub struct ReliableEndpoint {
     send_seq: u16,
@@ -78,8 +89,9 @@ pub struct ReliableEndpoint {
     recv_bitfield: u32,
     received_any: bool,
     next_deliver: u16,
-    pending: HashMap<u16, Vec<u8>>,
-    unacked: HashMap<u16, SentMessage>,
+    pending: PendingRing,
+    unacked: UnackedRing,
+    unacked_live: Vec<u16>,
     resend_interval: u64,
     max_retries: u32,
 }
@@ -103,26 +115,30 @@ impl ReliableEndpoint {
             recv_bitfield: 0,
             received_any: false,
             next_deliver: 0,
-            pending: HashMap::new(),
-            unacked: HashMap::new(),
+            pending: vec![None; MAX_PENDING].into_boxed_slice(),
+            unacked: (0..MAX_UNACKED)
+                .map(|_| None)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            unacked_live: Vec::new(),
             resend_interval: resend_interval.max(1),
             max_retries,
         }
     }
 
     pub(crate) fn outstanding(&self, seq: u16) -> bool {
-        self.unacked.contains_key(&seq)
+        matches!(&self.unacked[seq as usize % MAX_UNACKED], Some((s, _)) if *s == seq)
     }
 
     /// Messages sent but not yet acknowledged.
     pub fn unacked_count(&self) -> usize {
-        self.unacked.len()
+        self.unacked_live.len()
     }
 
     /// Whether sending one more message keeps every outstanding sequence ackable.
     pub fn within_ack_horizon(&self) -> bool {
-        self.unacked
-            .keys()
+        self.unacked_live
+            .iter()
             .all(|seq| self.send_seq.wrapping_sub(*seq) <= 32)
     }
 
@@ -147,20 +163,27 @@ impl ReliableEndpoint {
         if message.is_empty() {
             return Err(ReliableError::EmptyMessage);
         }
-        if self.unacked.len() >= MAX_UNACKED {
+        if self.unacked_live.len() >= MAX_UNACKED {
             return Err(ReliableError::SendBufferFull(MAX_UNACKED));
         }
         let seq = self.send_seq;
+        let slot = seq as usize % MAX_UNACKED;
+        if self.unacked[slot].is_some() {
+            // A live message a whole ring span behind would share this slot;
+            // admitting another would make the two indistinguishable.
+            return Err(ReliableError::SendBufferFull(MAX_UNACKED));
+        }
         self.send_seq = self.send_seq.wrapping_add(1);
         let packet = self.build_packet(seq, message);
-        self.unacked.insert(
+        self.unacked[slot] = Some((
             seq,
             SentMessage {
                 payload: message.to_vec(),
                 last_sent: now,
                 retries: 0,
             },
-        );
+        ));
+        self.unacked_live.push(seq);
         Ok(packet)
     }
 
@@ -188,7 +211,15 @@ impl ReliableEndpoint {
         // Process the peer's acknowledgement of OUR packets, but only if
         // the peer has actually received something from us.
         if flags & FLAG_ACK_VALID != 0 {
-            self.unacked.retain(|seq, _| !is_acked(*seq, ack, bitfield));
+            let ring = &mut self.unacked;
+            self.unacked_live.retain(|seq| {
+                if is_acked(*seq, ack, bitfield) {
+                    ring[*seq as usize % MAX_UNACKED] = None;
+                    false
+                } else {
+                    true
+                }
+            });
         }
 
         // Update our acknowledgement state for the peer's packets. This is
@@ -200,20 +231,37 @@ impl ReliableEndpoint {
         }
 
         // Delivery: exactly once, in order. Duplicates are absorbed by the
-        // pending map (same seq) or by the next_deliver watermark (older).
+        // pending ring (same seq) or by the next_deliver watermark (older).
         let mut delivered = Vec::new();
         if !payload.is_empty() {
             if seq == self.next_deliver {
                 delivered.push(payload.to_vec());
                 self.next_deliver = self.next_deliver.wrapping_add(1);
-                while let Some(msg) = self.pending.remove(&self.next_deliver) {
-                    delivered.push(msg);
-                    self.next_deliver = self.next_deliver.wrapping_add(1);
+                loop {
+                    let slot = self.next_deliver as usize % MAX_PENDING;
+                    if self.pending[slot]
+                        .as_ref()
+                        .is_none_or(|(s, _)| *s != self.next_deliver)
+                    {
+                        break;
+                    }
+                    if let Some((_, msg)) = self.pending[slot].take() {
+                        delivered.push(msg);
+                        self.next_deliver = self.next_deliver.wrapping_add(1);
+                    }
                 }
-            } else if sequence_greater_than(seq, self.next_deliver) {
-                self.pending.entry(seq).or_insert_with(|| payload.to_vec());
+            } else if sequence_greater_than(seq, self.next_deliver)
+                && seq.wrapping_sub(self.next_deliver) < MAX_PENDING as u16
+            {
+                // Distance below the ring capacity means no two buffered
+                // sequences can share a slot.
+                let slot = seq as usize % MAX_PENDING;
+                if self.pending[slot].is_none() {
+                    self.pending[slot] = Some((seq, payload.to_vec()));
+                }
             }
             // Older than next_deliver: already delivered, drop.
+            // Further ahead than the ring: dropped, recovered by resend.
         }
         Ok(delivered)
     }
@@ -254,35 +302,37 @@ impl ReliableEndpoint {
         let interval = self.resend_interval;
         let max_retries = self.max_retries;
         let mut out = Resends::default();
-        let mut failed = Vec::new();
-        // Collect work first; packets need &self for ack state.
         let mut to_resend: Vec<u16> = Vec::new();
-        for (seq, msg) in &mut self.unacked {
-            if now.saturating_sub(msg.last_sent) < interval {
-                continue;
-            }
-            if msg.retries >= max_retries {
-                failed.push(*seq);
-                continue;
-            }
-            msg.retries += 1;
-            msg.last_sent = now;
-            to_resend.push(*seq);
+        {
+            let ring = &mut self.unacked;
+            let failed = &mut out.failed;
+            // Live list is oldest-first, so resends leave in that order.
+            self.unacked_live.retain(|seq| {
+                let slot = *seq as usize % MAX_UNACKED;
+                let Some((_, msg)) = ring[slot].as_mut() else {
+                    return false;
+                };
+                if now.saturating_sub(msg.last_sent) < interval {
+                    return true;
+                }
+                if msg.retries >= max_retries {
+                    failed.push(*seq);
+                    ring[slot] = None;
+                    return false;
+                }
+                msg.retries += 1;
+                msg.last_sent = now;
+                to_resend.push(*seq);
+                true
+            });
         }
-        for seq in &failed {
-            self.unacked.remove(seq);
-        }
-        // Deterministic resend order: oldest sequence first.
-        to_resend.sort_unstable();
         for seq in to_resend {
-            let payload = self
-                .unacked
-                .get(&seq)
-                .map(|m| m.payload.clone())
-                .unwrap_or_default();
-            out.packets.push(self.build_packet(seq, &payload));
+            let slot = seq as usize % MAX_UNACKED;
+            if let Some((_, msg)) = &self.unacked[slot] {
+                let payload = msg.payload.clone();
+                out.packets.push(self.build_packet(seq, &payload));
+            }
         }
-        out.failed = failed;
         out
     }
 }
