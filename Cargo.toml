@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "rusnet"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.85"
 description = "A game network protocol in Rust: bit-level serialization, fragmentation, reliability, and client/server sessions over UDP (with an optional QUIC DATAGRAM transport)."

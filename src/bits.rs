@@ -33,11 +33,13 @@ impl BitWriter {
     }
 
     /// Total bits written.
+    #[inline(always)]
     pub fn bit_len(&self) -> usize {
         self.bit_len
     }
 
     /// Total bytes occupied (partial trailing byte counts).
+    #[inline(always)]
     pub fn byte_len(&self) -> usize {
         self.buf.len()
     }
@@ -57,6 +59,7 @@ impl BitWriter {
     ///
     /// # Panics
     /// Debug builds panic if `num_bits` is outside `1..=64`.
+    #[inline]
     pub fn write_bits(&mut self, value: u64, num_bits: u32) {
         debug_assert!((1..=64).contains(&num_bits), "bit count out of range");
         let mut value = if num_bits == 64 {
@@ -82,11 +85,13 @@ impl BitWriter {
     }
 
     /// Writes a bool as a single bit.
+    #[inline]
     pub fn write_bool(&mut self, value: bool) {
         self.write_bits(u64::from(value), 1);
     }
 
     /// Pads with zero bits to the next byte boundary.
+    #[inline]
     pub fn align(&mut self) {
         let rem = self.bit_len % 8;
         if rem != 0 {
@@ -99,6 +104,16 @@ impl BitWriter {
 /// literal `1u8 << 8` would overflow.
 fn byte_mask(chunk: usize) -> u8 {
     if chunk >= 8 { 0xFF } else { (1u8 << chunk) - 1 }
+}
+
+#[cold]
+fn invalid_bit_count(num_bits: u32) -> BitsError {
+    BitsError::InvalidBitCount(num_bits)
+}
+
+#[cold]
+fn overrun(needed: u32, remaining: u32) -> BitsError {
+    BitsError::Overrun { needed, remaining }
 }
 
 /// Unpacks values from a bit stream produced by [`BitWriter`].
@@ -132,15 +147,13 @@ impl<'a> BitReader<'a> {
     }
 
     /// Reads `num_bits` bits, least-significant bit first.
+    #[inline]
     pub fn read_bits(&mut self, num_bits: u32) -> Result<u64, BitsError> {
         if !(1..=64).contains(&num_bits) {
-            return Err(BitsError::InvalidBitCount(num_bits));
+            return Err(invalid_bit_count(num_bits));
         }
         if self.remaining() < num_bits as usize {
-            return Err(BitsError::Overrun {
-                needed: num_bits,
-                remaining: self.remaining() as u32,
-            });
+            return Err(overrun(num_bits, self.remaining() as u32));
         }
         let mut value = 0u64;
         let mut written = 0usize;
@@ -161,11 +174,13 @@ impl<'a> BitReader<'a> {
     }
 
     /// Reads a single bit as a bool.
+    #[inline]
     pub fn read_bool(&mut self) -> Result<bool, BitsError> {
         Ok(self.read_bits(1)? != 0)
     }
 
     /// Skips to the next byte boundary.
+    #[inline]
     pub fn align(&mut self) {
         let rem = self.bit_pos % 8;
         if rem != 0 {
