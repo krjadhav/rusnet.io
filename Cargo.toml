@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "rusnet"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.85"
 description = "A game network protocol in Rust: bit-level serialization, fragmentation, reliability, and client/server sessions over UDP (with an optional QUIC DATAGRAM transport)."
@@ -26,6 +26,10 @@ quinn = { version = "0.11", optional = true, default-features = false, features 
 tokio = { version = "1", optional = true, features = ["rt", "net", "time", "macros"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.13", optional = true }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
