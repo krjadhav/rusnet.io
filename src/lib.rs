@@ -15,6 +15,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod bits;
 pub mod block;
 pub mod chaos;
+pub mod connection;
 pub mod fragment;
 pub mod packet;
 pub mod reliable;

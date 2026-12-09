@@ -1,0 +1,533 @@
+//! Tick-driven UDP sessions. Pass the UDP source address to the server and
+//! use a connected UDP socket (or filter the source address) on the client.
+//! The challenge proves return reachability. Session tokens travel in clear.
+//! Ordered delivery is scoped to an epoch. A reconnect replays unconfirmed
+//! messages; applications needing cross-epoch deduplication should carry IDs.
+use crate::{
+    block::{
+        BlockError, BlockEvent, BlockReceiver, BlockSender, MSG_BLOCK_ACK, MSG_BLOCK_FRAGMENT,
+    },
+    fragment::FragmentError,
+    reliable::{MSG_RELIABLE, RELIABLE_HEADER_LEN, ReliableEndpoint, ReliableError},
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    net::SocketAddr,
+};
+use thiserror::Error;
+
+pub type ClientId = SocketAddr;
+pub type Datagram = Vec<u8>;
+const REQUEST: u8 = 0x10;
+const CHALLENGE: u8 = 0x11;
+const PROOF: u8 = 0x12;
+const HEARTBEAT: u8 = 0x13;
+const BYE: u8 = 0x14;
+const DATA: u8 = 0x15;
+const HEADER: usize = 17;
+const MTU: usize = 1200;
+const QUEUE_LIMIT: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Disconnected,
+    Connecting,
+    Connected,
+    Timeout,
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    keepalive: u64,
+    timeout: u64,
+}
+impl Config {
+    pub fn new(keepalive: u64, timeout: u64) -> Result<Self, Error> {
+        if keepalive == 0 || keepalive >= timeout {
+            return Err(Error::Timing);
+        }
+        Ok(Self { keepalive, timeout })
+    }
+    fn expired(self, now: u64, last: u64) -> bool {
+        now.saturating_sub(last) >= self.timeout
+    }
+}
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("keepalive must be positive and shorter than timeout")]
+    Timing,
+    #[error("malformed session datagram")]
+    Malformed,
+    #[error("outgoing message queue is full")]
+    Full,
+    #[error("message does not fit a datagram")]
+    Size,
+    #[error(transparent)]
+    Reliable(#[from] ReliableError),
+    #[error(transparent)]
+    Block(#[from] BlockError),
+    #[error(transparent)]
+    Fragment(#[from] FragmentError),
+}
+#[derive(Default, Debug)]
+pub struct Events {
+    pub packets: Vec<Datagram>,
+    pub messages: Vec<Vec<u8>>,
+    pub blocks: Vec<Vec<u8>>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Epoch {
+    nonce: u64,
+    token: u64,
+}
+impl Epoch {
+    fn frame(self, kind: u8, body: &[u8]) -> Datagram {
+        let mut p = Vec::with_capacity(HEADER + body.len());
+        p.push(kind);
+        p.extend(self.nonce.to_le_bytes());
+        p.extend(self.token.to_le_bytes());
+        p.extend(body);
+        p
+    }
+}
+fn parse(p: &[u8]) -> Result<(u8, Epoch, &[u8]), Error> {
+    let [kind, nonce @ ..] = p else {
+        return Err(Error::Malformed);
+    };
+    if p.len() < HEADER || p.len() > MTU {
+        return Err(Error::Malformed);
+    }
+    let body = &p[HEADER..];
+    match *kind {
+        REQUEST | CHALLENGE | PROOF | HEARTBEAT | BYE if body.is_empty() => {}
+        DATA if !body.is_empty() => {}
+        _ => return Err(Error::Malformed),
+    }
+    let epoch = Epoch {
+        nonce: u64::from_le_bytes(nonce[..8].try_into().map_err(|_| Error::Malformed)?),
+        token: u64::from_le_bytes(nonce[8..16].try_into().map_err(|_| Error::Malformed)?),
+    };
+    if *kind == REQUEST && epoch.token != 0 {
+        return Err(Error::Malformed);
+    }
+    Ok((*kind, epoch, body))
+}
+
+#[derive(Default)]
+struct Outbox {
+    items: VecDeque<Vec<u8>>,
+    sent: VecDeque<u16>,
+}
+impl Outbox {
+    fn push(&mut self, m: &[u8]) -> Result<(), Error> {
+        if m.is_empty() || m.len() > MTU - HEADER - RELIABLE_HEADER_LEN {
+            return Err(Error::Size);
+        }
+        if self.items.len() >= QUEUE_LIMIT {
+            return Err(Error::Full);
+        }
+        self.items.push_back(m.to_vec());
+        Ok(())
+    }
+    fn retire(&mut self, ep: &ReliableEndpoint) {
+        while self.sent.front().is_some_and(|s| !ep.outstanding(*s)) {
+            self.sent.pop_front();
+            self.items.pop_front();
+        }
+    }
+}
+
+/// The block receiver owns the session's fragment reassembler.
+pub struct Connection {
+    epoch: Epoch,
+    last_rx: u64,
+    last_tx: u64,
+    reliable: ReliableEndpoint,
+    blocks: BlockSender,
+    receiver: BlockReceiver,
+    outbox: Outbox,
+}
+impl Connection {
+    fn new(epoch: Epoch, now: u64, cfg: Config) -> Result<Self, Error> {
+        Ok(Self {
+            epoch,
+            last_rx: now,
+            last_tx: now,
+            reliable: ReliableEndpoint::new(cfg.keepalive, u32::MAX),
+            blocks: BlockSender::new(MTU - HEADER, 8, cfg.keepalive, u32::MAX)?,
+            receiver: BlockReceiver::new(8, cfg.timeout),
+            outbox: Outbox::default(),
+        })
+    }
+    pub fn queue(&mut self, m: &[u8]) -> Result<(), Error> {
+        self.outbox.push(m)
+    }
+    pub fn send_block(&mut self, data: &[u8], now: u64) -> Result<Vec<Datagram>, Error> {
+        let (_, packets) = self.blocks.send_block(data, now)?;
+        Ok(packets.iter().map(|p| self.epoch.frame(DATA, p)).collect())
+    }
+    fn receive(&mut self, kind: u8, body: &[u8], now: u64) -> Result<Events, Error> {
+        let mut ev = Events::default();
+        if kind == DATA {
+            match body.first() {
+                Some(&MSG_RELIABLE) => {
+                    ev.messages = self.reliable.on_packet(body, now)?;
+                    self.outbox.retire(&self.reliable);
+                    if body.len() > RELIABLE_HEADER_LEN {
+                        ev.packets
+                            .push(self.epoch.frame(DATA, &self.reliable.make_ack()));
+                    }
+                }
+                Some(&MSG_BLOCK_FRAGMENT) => {
+                    let ack = match self.receiver.insert(body, now)? {
+                        BlockEvent::Complete { data, ack } => {
+                            ev.blocks.push(data);
+                            ack
+                        }
+                        BlockEvent::Ack(p) => p,
+                    };
+                    ev.packets.push(self.epoch.frame(DATA, &ack));
+                }
+                Some(&MSG_BLOCK_ACK) => {
+                    self.blocks.on_ack(body)?;
+                }
+                _ => return Err(Error::Malformed),
+            }
+        }
+        self.last_rx = now;
+        Ok(ev)
+    }
+    fn tick(&mut self, now: u64, cfg: Config) -> Result<Vec<Datagram>, Error> {
+        let mut packets = Vec::new();
+        self.receiver.evict_stale(now);
+        while let Some(m) = self.outbox.items.get(self.outbox.sent.len()) {
+            if !self.reliable.within_ack_horizon() {
+                break;
+            }
+            let packet = self.reliable.send(m, now)?;
+            self.outbox
+                .sent
+                .push_back(u16::from_le_bytes([packet[1], packet[2]]));
+            packets.push(self.epoch.frame(DATA, &packet));
+        }
+        for packet in self
+            .reliable
+            .poll_resends(now)
+            .packets
+            .into_iter()
+            .chain(self.blocks.poll_retransmits(now).packets)
+        {
+            packets.push(self.epoch.frame(DATA, &packet));
+        }
+        if packets.is_empty() && now.saturating_sub(self.last_tx) >= cfg.keepalive {
+            packets.push(self.epoch.frame(HEARTBEAT, &[]));
+        }
+        if !packets.is_empty() {
+            self.last_tx = now
+        }
+        Ok(packets)
+    }
+    fn burst(&self) -> Vec<Datagram> {
+        vec![self.epoch.frame(BYE, &[]); 10]
+    }
+}
+
+pub struct Client {
+    cfg: Config,
+    state: State,
+    attempt: Epoch,
+    challenged: bool,
+    started: u64,
+    last_try: Option<u64>,
+    session: Option<Connection>,
+    queued: Outbox,
+}
+impl Client {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            state: State::Disconnected,
+            attempt: Epoch { nonce: 0, token: 0 },
+            challenged: false,
+            started: 0,
+            last_try: None,
+            session: None,
+            queued: Outbox::default(),
+        }
+    }
+    pub fn state(&self) -> State {
+        self.state
+    }
+    pub fn connection(&mut self) -> Option<&mut Connection> {
+        self.session.as_mut()
+    }
+    pub fn connect(&mut self, now: u64) {
+        if self.session.is_some() {
+            return;
+        }
+        self.attempt = Epoch {
+            nonce: rand::random(),
+            token: 0,
+        };
+        self.challenged = false;
+        self.started = now;
+        self.last_try = None;
+        self.state = State::Connecting;
+    }
+    pub fn queue(&mut self, m: &[u8]) -> Result<(), Error> {
+        match self.session.as_mut() {
+            Some(c) => c.queue(m),
+            None => self.queued.push(m),
+        }
+    }
+    pub fn disconnect(&mut self) -> Vec<Datagram> {
+        self.state = State::Disconnected;
+        self.queued = Outbox::default();
+        self.session.take().map_or_else(Vec::new, |c| c.burst())
+    }
+    pub fn tick(&mut self, now: u64) -> Result<Vec<Datagram>, Error> {
+        if self.state == State::Timeout {
+            self.connect(now)
+        }
+        if let Some(c) = self.session.as_mut() {
+            if !self.cfg.expired(now, c.last_rx) {
+                return c.tick(now, self.cfg);
+            }
+            self.queued = std::mem::take(&mut c.outbox);
+            self.queued.sent.clear();
+            self.session = None;
+            self.state = State::Timeout;
+        } else if self.state == State::Connecting {
+            if self.cfg.expired(now, self.started) {
+                self.state = State::Timeout
+            } else if self
+                .last_try
+                .is_none_or(|t| now.saturating_sub(t) >= self.cfg.keepalive)
+            {
+                self.last_try = Some(now);
+                return Ok(vec![
+                    self.attempt
+                        .frame(if self.challenged { PROOF } else { REQUEST }, &[]),
+                ]);
+            }
+        }
+        Ok(vec![])
+    }
+    pub fn receive(&mut self, p: &[u8], now: u64) -> Result<Events, Error> {
+        let (kind, epoch, body) = parse(p)?;
+        if self.state == State::Connecting && epoch.nonce == self.attempt.nonce {
+            if kind == CHALLENGE {
+                self.attempt = epoch;
+                self.challenged = true;
+                self.last_try = Some(now);
+                return Ok(Events {
+                    packets: vec![epoch.frame(PROOF, &[])],
+                    ..Events::default()
+                });
+            }
+            if kind == HEARTBEAT && self.challenged && epoch == self.attempt {
+                let mut c = Connection::new(epoch, now, self.cfg)?;
+                c.outbox = std::mem::take(&mut self.queued);
+                self.session = Some(c);
+                self.state = State::Connected;
+            }
+        }
+        if let Some(c) = self.session.as_mut().filter(|c| c.epoch == epoch) {
+            match kind {
+                DATA | HEARTBEAT => return c.receive(kind, body, now),
+                BYE => {
+                    self.disconnect();
+                }
+                _ => {}
+            }
+        }
+        Ok(Events::default())
+    }
+}
+
+pub struct Server {
+    cfg: Config,
+    cap: usize,
+    pending: HashMap<ClientId, (Epoch, u64)>,
+    sessions: HashMap<ClientId, Connection>,
+}
+impl Server {
+    pub fn new(cfg: Config, cap: usize) -> Self {
+        Self {
+            cfg,
+            cap,
+            pending: HashMap::new(),
+            sessions: HashMap::new(),
+        }
+    }
+    pub fn connection(&mut self, id: ClientId) -> Option<&mut Connection> {
+        self.sessions.get_mut(&id)
+    }
+    pub fn state(&self, id: ClientId) -> State {
+        if self.sessions.contains_key(&id) {
+            State::Connected
+        } else if self.pending.contains_key(&id) {
+            State::Connecting
+        } else {
+            State::Disconnected
+        }
+    }
+    pub fn disconnect(&mut self, id: ClientId) -> Vec<Datagram> {
+        self.pending.remove(&id);
+        self.sessions
+            .remove(&id)
+            .map_or_else(Vec::new, |c| c.burst())
+    }
+    pub fn receive(&mut self, id: ClientId, p: &[u8], now: u64) -> Result<Events, Error> {
+        let (kind, epoch, body) = parse(p)?;
+        let mut ev = Events::default();
+        if let Some(c) = self.sessions.get_mut(&id) {
+            if c.epoch == epoch {
+                match kind {
+                    DATA | HEARTBEAT => return c.receive(kind, body, now),
+                    PROOF => ev.packets.push(epoch.frame(HEARTBEAT, &[])),
+                    BYE => {
+                        self.sessions.remove(&id);
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(ev);
+        }
+        if kind == REQUEST {
+            if self.pending.len() + self.sessions.len() >= self.cap
+                && !self.pending.contains_key(&id)
+            {
+                return Ok(ev);
+            }
+            let (challenge, started) = self.pending.entry(id).or_insert_with(|| {
+                (
+                    Epoch {
+                        nonce: epoch.nonce,
+                        token: rand::random(),
+                    },
+                    now,
+                )
+            });
+            if challenge.nonce != epoch.nonce {
+                *challenge = Epoch {
+                    nonce: epoch.nonce,
+                    token: rand::random(),
+                };
+                *started = now;
+            }
+            if !self.cfg.expired(now, *started) {
+                ev.packets.push(challenge.frame(CHALLENGE, &[]));
+            }
+        } else if kind == PROOF
+            && self
+                .pending
+                .get(&id)
+                .is_some_and(|(e, t)| *e == epoch && !self.cfg.expired(now, *t))
+        {
+            self.sessions
+                .insert(id, Connection::new(epoch, now, self.cfg)?);
+            self.pending.remove(&id);
+            ev.packets.push(epoch.frame(HEARTBEAT, &[]));
+        }
+        Ok(ev)
+    }
+    pub fn tick(&mut self, now: u64) -> Result<Vec<(ClientId, Datagram)>, Error> {
+        self.pending.retain(|_, (_, t)| !self.cfg.expired(now, *t));
+        self.sessions
+            .retain(|_, c| !self.cfg.expired(now, c.last_rx));
+        let mut out = vec![];
+        for (id, c) in &mut self.sessions {
+            out.extend(c.tick(now, self.cfg)?.into_iter().map(|p| (*id, p)))
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    fn open(c: &mut Client, s: &mut Server, id: ClientId) {
+        c.connect(0);
+        let request = c.tick(0).unwrap().remove(0);
+        let challenge = s.receive(id, &request, 1).unwrap().packets.remove(0);
+        assert_eq!(challenge.len(), request.len());
+        let proof = c.receive(&challenge, 2).unwrap().packets.remove(0);
+        let ack = s.receive(id, &proof, 3).unwrap().packets.remove(0);
+        c.receive(&ack, 4).unwrap();
+    }
+    #[test]
+    fn multiplex_blocks_and_close() {
+        let cfg = Config::new(8, 40).unwrap();
+        let mut a = Client::new(cfg);
+        let mut b = Client::new(cfg);
+        let mut s = Server::new(cfg, 2);
+        let id = ([127, 0, 0, 1], 1).into();
+        let other = ([127, 0, 0, 1], 2).into();
+        open(&mut a, &mut s, id);
+        open(&mut b, &mut s, other);
+        let bytes = vec![5; 5000];
+        let mut blocks = vec![];
+        for p in a.connection().unwrap().send_block(&bytes, 5).unwrap() {
+            assert!(p.len() <= MTU);
+            assert!(s.receive(other, &p, 5).unwrap().packets.is_empty());
+            let ev = s.receive(id, &p, 5).unwrap();
+            blocks.extend(ev.blocks);
+            for ack in ev.packets {
+                a.receive(&ack, 6).unwrap();
+            }
+        }
+        assert_eq!(blocks, [bytes]);
+        for p in s.disconnect(id) {
+            a.receive(&p, 7).unwrap();
+        }
+        assert_eq!(a.state(), State::Disconnected);
+        let burst = b.disconnect();
+        assert_eq!(burst.len(), 10);
+        for p in burst {
+            s.receive(other, &p, 8).unwrap();
+        }
+        assert_eq!(s.state(other), State::Disconnected);
+    }
+    #[test]
+    fn half_open_cap_expires_even_with_retries() {
+        assert!(Config::new(10, 10).is_err());
+        let cfg = Config::new(2, 10).unwrap();
+        let mut s = Server::new(cfg, 1);
+        let id = ([127, 0, 0, 1], 1).into();
+        let other = ([127, 0, 0, 1], 2).into();
+        let r = Epoch { nonce: 7, token: 0 }.frame(REQUEST, &[]);
+        let challenge = s.receive(id, &r, 0).unwrap().packets.remove(0);
+        let (_, e, _) = parse(&challenge).unwrap();
+        let proof = e.frame(PROOF, &[]);
+        assert!(s.receive(other, &proof, 1).unwrap().packets.is_empty());
+        assert!(s.receive(other, &r, 1).unwrap().packets.is_empty());
+        s.receive(id, &r, 9).unwrap();
+        assert!(s.receive(id, &proof, 10).unwrap().packets.is_empty());
+        s.tick(10).unwrap();
+        assert_eq!(s.state(id), State::Disconnected);
+        assert_eq!(s.receive(other, &r, 11).unwrap().packets.len(), 1);
+    }
+    #[test]
+    fn new_attempt_displaces_stale_pending_entry() {
+        let cfg = Config::new(2, 10).unwrap();
+        let mut s = Server::new(cfg, 4);
+        let id: ClientId = ([127, 0, 0, 1], 1).into();
+        let stale = Epoch { nonce: 1, token: 0 }.frame(REQUEST, &[]);
+        let fresh = Epoch { nonce: 2, token: 0 }.frame(REQUEST, &[]);
+        s.receive(id, &stale, 0).unwrap();
+        let challenge = s.receive(id, &fresh, 1).unwrap().packets.remove(0);
+        let (_, e, _) = parse(&challenge).unwrap();
+        assert_eq!(e.nonce, 2);
+        let proof = e.frame(PROOF, &[]);
+        assert_eq!(s.receive(id, &proof, 2).unwrap().packets.len(), 1);
+        assert_eq!(s.state(id), State::Connected);
+    }
+    proptest! {
+        #[test]
+        fn frame_round_trip(nonce in any::<u64>(),token in any::<u64>(), body in proptest::collection::vec(any::<u8>(),1..1184)){
+            let epoch=Epoch{nonce,token};let packet=epoch.frame(DATA,&body);
+            prop_assert_eq!(parse(&packet).unwrap(),(DATA,epoch,body.as_slice()));
+        }
+    }
+}

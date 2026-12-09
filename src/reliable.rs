@@ -110,6 +110,10 @@ impl ReliableEndpoint {
         }
     }
 
+    pub(crate) fn outstanding(&self, seq: u16) -> bool {
+        self.unacked.contains_key(&seq)
+    }
+
     /// Messages sent but not yet acknowledged.
     pub fn unacked_count(&self) -> usize {
         self.unacked.len()
