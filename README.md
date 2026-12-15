@@ -1,5 +1,7 @@
 # rusnet.io
 
+![Game state packets travel between a racing buggy and its wireframe replica as one packet breaks apart and acknowledgements flow back.](docs/assets/rusnet.png)
+
 At a gaming company I used to work at, we built a first-person extraction shooter and there was a lot of talk around netcode optimization. This was alien to me. I’d mostly dealt with async requests and stateless servers. I wanted to understand how games like that read and write packets.
 
 A web server listens for requests, does some work asynchronously and sends responses back to clients. The web servers I was used to were generally stateless and most often I/O bound.
@@ -654,8 +656,6 @@ I also ran the [session benchmark](benches/connection.rs) without sockets. Creat
 To repeat the measurements I used `cargo bench --all-features --bench NAME`, replacing `NAME` with `packets`, `serialize`, `fragment`, `block`, `reliable`, `connection` or `quic_bakeoff`.
 
 I started out wondering how many bytes it took to tell another player where I was. The part I kept coming back to was the second packet arriving first. For a name change I want the receiver to hang on to it. For a position I might want to show it straight away. For a piece of the world I want to keep it and ask for whatever’s missing. The bytes can go through the same socket. It took me building both ends to see why I’d want three different answers.
-
-I adapted the explanations and examples from Glenn Fiedler’s [Gaffer On Games](https://gafferongames.com/post/reading_and_writing_packets/), following the progression from bitpacking to [reliable messages](https://gafferongames.com/post/reliable_ordered_messages/) and [client/server connections](https://gafferongames.com/post/client_server_connection/). The Rust implementation and measurements here are specific to rusnet.
 
 ## License
 
