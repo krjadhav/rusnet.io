@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="472" viewBox="0 0 920 472" font-family="Helvetica,Arial,sans-serif"><title>Connecting   /   N is the client nonce, T is the server token</title><rect width="920" height="472" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">Connecting   /   N is the client nonce, T is the server token</text>
+<text x="130" y="77" text-anchor="middle" font-weight="600" font-size="19" fill="#fff">Client</text>
+<path d="M130 90 V452" stroke="#849daf" stroke-width="2"/>
+<text x="790" y="77" text-anchor="middle" font-weight="600" font-size="19" fill="#fff">Server</text>
+<path d="M790 90 V452" stroke="#849daf" stroke-width="2"/>
+<path d="M130 114 H790" stroke="#99e2d3" stroke-width="2"/><path d="M790 114 l-15 -7 v14Z" fill="#99e2d3"/>
+<rect x="230" y="94" width="460" height="40" rx="5" fill="#99e2d3"/>
+<text x="460" y="120" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">0x10    REQUEST     N, 0</text>
+<path d="M130 173 H790" stroke="#c9e6ff" stroke-width="2"/><path d="M130 173 l15 -7 v14Z" fill="#c9e6ff"/>
+<rect x="230" y="153" width="460" height="40" rx="5" fill="#c9e6ff"/>
+<text x="460" y="179" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">0x11    CHALLENGE     N, T</text>
+<path d="M130 232 H790" stroke="#99e2d3" stroke-width="2"/><path d="M790 232 l-15 -7 v14Z" fill="#99e2d3"/>
+<rect x="230" y="212" width="460" height="40" rx="5" fill="#99e2d3"/>
+<text x="460" y="238" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">0x12    PROOF     N, T</text>
+<path d="M130 291 H790" stroke="#c9e6ff" stroke-width="2"/><path d="M130 291 l15 -7 v14Z" fill="#c9e6ff"/>
+<rect x="230" y="271" width="460" height="40" rx="5" fill="#c9e6ff"/>
+<text x="460" y="297" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">0x13    HEARTBEAT     N, T</text>
+<path d="M130 350 H790" stroke="#99e2d3" stroke-width="2"/><path d="M790 350 l-15 -7 v14Z" fill="#99e2d3"/>
+<rect x="230" y="330" width="460" height="40" rx="5" fill="#99e2d3"/>
+<text x="460" y="356" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">0x15    DATA     N, T  +  reliable message</text>
+<path d="M130 409 H790" stroke="#c9e6ff" stroke-width="2"/><path d="M130 409 l15 -7 v14Z" fill="#c9e6ff"/>
+<rect x="230" y="389" width="460" height="40" rx="5" fill="#c9e6ff"/>
+<text x="460" y="415" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">0x15    DATA     N, T  +  acknowledgement</text>
+</svg>

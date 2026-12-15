@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="221" viewBox="0 0 920 221" font-family="Helvetica,Arial,sans-serif"><title>Ack 105   /   low bits shown first</title><rect width="920" height="221" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">Ack 105   /   low bits shown first</text>
+<text x="26" y="93" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Sequence</text>
+<rect x="170" y="56" width="117.0" height="64" rx="5" fill="#c9e6ff"/>
+<text x="228.5" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">105</text>
+<text x="228.5" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">ack</text>
+<rect x="291.0" y="56" width="117.0" height="64" rx="5" fill="#e2ebf3"/>
+<text x="349.5" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">104</text>
+<text x="349.5" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">bit 0</text>
+<rect x="412.0" y="56" width="117.0" height="64" rx="5" fill="#e2ebf3"/>
+<text x="470.5" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">103</text>
+<text x="470.5" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">bit 1</text>
+<rect x="533.0" y="56" width="117.0" height="64" rx="5" fill="#e2ebf3"/>
+<text x="591.5" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">102</text>
+<text x="591.5" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">bit 2</text>
+<rect x="654.0" y="56" width="117.0" height="64" rx="5" fill="#e2ebf3"/>
+<text x="712.5" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">101</text>
+<text x="712.5" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">bit 3</text>
+<rect x="775.0" y="56" width="117.0" height="64" rx="5" fill="#e2ebf3"/>
+<text x="833.5" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">100</text>
+<text x="833.5" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">bit 4</text>
+<text x="26" y="167" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Reports</text>
+<rect x="170" y="130" width="117.0" height="64" rx="5" fill="#c9e6ff"/>
+<text x="228.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Received</text>
+<text x="228.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">explicit</text>
+<rect x="291.0" y="130" width="117.0" height="64" rx="5" fill="#99e2d3"/>
+<text x="349.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Received</text>
+<text x="349.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">1</text>
+<rect x="412.0" y="130" width="117.0" height="64" rx="5" fill="#ffc3b8"/>
+<text x="470.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Missing</text>
+<text x="470.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">0</text>
+<rect x="533.0" y="130" width="117.0" height="64" rx="5" fill="#ffc3b8"/>
+<text x="591.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Missing</text>
+<text x="591.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">0</text>
+<rect x="654.0" y="130" width="117.0" height="64" rx="5" fill="#99e2d3"/>
+<text x="712.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Received</text>
+<text x="712.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">1</text>
+<rect x="775.0" y="130" width="117.0" height="64" rx="5" fill="#99e2d3"/>
+<text x="833.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Received</text>
+<text x="833.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">1</text>
+</svg>

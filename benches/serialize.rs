@@ -1,6 +1,4 @@
-//! Chapter 2 bake-off: the same 64-entity snapshot encoded three ways —
-//! byte-level `Serialize`, bit-level packing with quantized floats, and
-//! (behind `--features bitcode`) the external `bitcode` crate.
+//! Compare snapshot encodings for the same 64 entities.
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use rusnet::bits::{BitReader, BitWriter};
@@ -8,6 +6,10 @@ use rusnet::packet::{PacketReader, PacketWriter};
 use rusnet::serialize::{Quantizer, Serialize};
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "rkyv",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 struct Entity {
     id: u32,
     pos: [f32; 3],
@@ -148,6 +150,30 @@ fn bench_bitcode(c: &mut Criterion, snapshot: &[Entity]) {
     group.finish();
 }
 
+#[cfg(feature = "rkyv")]
+fn bench_rkyv(c: &mut Criterion, snapshot: &Vec<Entity>) {
+    use rkyv::{Archived, access, from_bytes, rancor::Error, to_bytes};
+
+    let encoded = to_bytes::<Error>(snapshot).unwrap();
+    eprintln!("  rkyv       : {} bytes", encoded.len());
+    assert_eq!(
+        from_bytes::<Vec<Entity>, Error>(&encoded).unwrap(),
+        *snapshot
+    );
+
+    let mut group = c.benchmark_group("serialize/64_entities");
+    group.bench_function("rkyv_encode", |b| {
+        b.iter(|| to_bytes::<Error>(black_box(snapshot)).unwrap())
+    });
+    group.bench_function("rkyv_decode", |b| {
+        b.iter(|| from_bytes::<Vec<Entity>, Error>(black_box(&encoded)).unwrap())
+    });
+    group.bench_function("rkyv_access", |b| {
+        b.iter(|| access::<Archived<Vec<Entity>>, Error>(black_box(&encoded)).unwrap())
+    });
+    group.finish();
+}
+
 fn print_sizes(snapshot: &[Entity]) {
     let byte_len = encode_bytes(snapshot).len();
     let (bit_bytes, bit_len) = encode_bits(snapshot);
@@ -194,6 +220,9 @@ fn bench_serialize(c: &mut Criterion) {
 
     #[cfg(feature = "bitcode")]
     bench_bitcode(c, &snapshot);
+
+    #[cfg(feature = "rkyv")]
+    bench_rkyv(c, &snapshot);
 
     // Sanity: bit-level decode of the bench payload stays near the source.
     let decoded = decode_bits(&bit_encoded, bit_len, 64);

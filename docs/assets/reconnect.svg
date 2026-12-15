@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="300" viewBox="0 0 920 300" font-family="Helvetica,Arial,sans-serif"><title>A connection interrupted   /   ticks 480–830</title><rect width="920" height="300" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">A connection interrupted   /   ticks 480–830</text>
+<text x="95.8" y="88" text-anchor="middle" font-weight="500" font-size="17" fill="#fff">500</text>
+<path d="M95.8 98V196" stroke="#8da8be" stroke-dasharray="3 3"/>
+<text x="224.5" y="88" text-anchor="middle" font-weight="500" font-size="17" fill="#fff">555</text>
+<path d="M224.5 98V196" stroke="#8da8be" stroke-dasharray="3 3"/>
+<text x="369.58" y="88" text-anchor="middle" font-weight="500" font-size="17" fill="#fff">617</text>
+<path d="M369.58 98V196" stroke="#8da8be" stroke-dasharray="3 3"/>
+<text x="514.66" y="88" text-anchor="middle" font-weight="500" font-size="17" fill="#fff">679</text>
+<path d="M514.66 98V196" stroke="#8da8be" stroke-dasharray="3 3"/>
+<text x="659.74" y="88" text-anchor="middle" font-weight="500" font-size="17" fill="#fff">741</text>
+<path d="M659.74 98V196" stroke="#8da8be" stroke-dasharray="3 3"/>
+<text x="804.82" y="88" text-anchor="middle" font-weight="500" font-size="17" fill="#fff">803</text>
+<path d="M804.82 98V196" stroke="#8da8be" stroke-dasharray="3 3"/>
+<rect x="49.0" y="105" width="46.8" height="34" rx="5" fill="#99e2d3"/>
+<rect x="95.8" y="105" width="702.0" height="34" rx="5" fill="#ffc3b8"/>
+<rect x="797.8" y="105" width="70.20000000000005" height="34" rx="5" fill="#99e2d3"/>
+<text x="446.8" y="128" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">Link down until tick 800</text>
+<rect x="49.0" y="153" width="175.5" height="34" rx="5" fill="#99e2d3"/>
+<rect x="224.5" y="153" width="596.7" height="34" rx="5" fill="#ffda96"/>
+<rect x="821.2" y="153" width="46.799999999999955" height="34" rx="5" fill="#99e2d3"/>
+<text x="135.58" y="176" text-anchor="middle" font-weight="600" font-size="16" fill="#122739">Connected</text>
+<text x="526.36" y="176" text-anchor="middle" font-weight="600" font-size="16" fill="#122739">Connecting again</text>
+<rect x="222.5" y="150" width="5" height="40" rx="5" fill="#ffc3b8"/>
+<rect x="367.58" y="150" width="5" height="40" rx="5" fill="#ffc3b8"/>
+<rect x="512.66" y="150" width="5" height="40" rx="5" fill="#ffc3b8"/>
+<rect x="657.74" y="150" width="5" height="40" rx="5" fill="#ffc3b8"/>
+<rect x="802.82" y="150" width="5" height="40" rx="5" fill="#ffc3b8"/>
+<text x="821.2" y="219" text-anchor="middle" font-weight="500" font-size="17" fill="#fff">810</text>
+<path d="M821.2 187v13" stroke="#fff"/>
+<text x="49" y="263" text-anchor="start" font-weight="500" font-size="19" fill="#fff">Timeouts at 555, 617, 679, 741 and 803. Connected again at 810.</text>
+</svg>

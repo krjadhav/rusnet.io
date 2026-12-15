@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="295" viewBox="0 0 920 295" font-family="Helvetica,Arial,sans-serif"><title>One UDP payload   /   1,200 bytes available to rusnet</title><rect width="920" height="295" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">One UDP payload   /   1,200 bytes available to rusnet</text>
+<text x="26" y="93" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Session</text>
+<rect x="170" y="56" width="141.2" height="64" rx="5" fill="#ffda96"/>
+<text x="240.6" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Kind</text>
+<text x="240.6" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">1 byte</text>
+<rect x="315.2" y="56" width="141.2" height="64" rx="5" fill="#c9e6ff"/>
+<text x="385.79999999999995" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Nonce</text>
+<text x="385.79999999999995" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">8 bytes</text>
+<rect x="460.4" y="56" width="141.2" height="64" rx="5" fill="#d6ceff"/>
+<text x="531.0" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Token</text>
+<text x="531.0" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">8 bytes</text>
+<rect x="605.5999999999999" y="56" width="286.4" height="64" rx="5" fill="#99e2d3"/>
+<text x="748.8" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Body</text>
+<text x="748.8" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">up to 1,183 bytes</text>
+<text x="26" y="167" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Reliable body</text>
+<rect x="170" y="130" width="226.99999999999997" height="64" rx="5" fill="#e2ebf3"/>
+<text x="283.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Reliable header</text>
+<text x="283.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">10 bytes</text>
+<rect x="401.0" y="130" width="490.99999999999994" height="64" rx="5" fill="#99e2d3"/>
+<text x="646.5" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Message</text>
+<text x="646.5" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">1–1,173 bytes</text>
+<text x="26" y="241" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Block body</text>
+<rect x="170" y="204" width="226.99999999999997" height="64" rx="5" fill="#e2ebf3"/>
+<text x="283.5" y="230" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Type + fragment header</text>
+<text x="283.5" y="253" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">7 bytes</text>
+<rect x="401.0" y="204" width="490.99999999999994" height="64" rx="5" fill="#99e2d3"/>
+<text x="646.5" y="230" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Slice</text>
+<text x="646.5" y="253" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">up to 1,176 bytes</text>
+</svg>

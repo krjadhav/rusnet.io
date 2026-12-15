@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="295" viewBox="0 0 920 295" font-family="Helvetica,Arial,sans-serif"><title>Selective retry   /   one block, four slices</title><rect width="920" height="295" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">Selective retry   /   one block, four slices</text>
+<text x="26" y="93" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">First send</text>
+<rect x="170" y="56" width="177.5" height="64" rx="5" fill="#99e2d3"/>
+<text x="258.75" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Slice 0</text>
+<text x="258.75" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">received</text>
+<rect x="351.5" y="56" width="177.5" height="64" rx="5" fill="#ffc3b8"/>
+<text x="440.25" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Slice 1</text>
+<text x="440.25" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">lost</text>
+<rect x="533.0" y="56" width="177.5" height="64" rx="5" fill="#99e2d3"/>
+<text x="621.75" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Slice 2</text>
+<text x="621.75" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">received</text>
+<rect x="714.5" y="56" width="177.5" height="64" rx="5" fill="#99e2d3"/>
+<text x="803.25" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Slice 3</text>
+<text x="803.25" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">received</text>
+<text x="26" y="167" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Ack by ID</text>
+<rect x="170" y="130" width="177.5" height="64" rx="5" fill="#e2ebf3"/>
+<text x="258.75" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">1</text>
+<text x="258.75" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">keep</text>
+<rect x="351.5" y="130" width="177.5" height="64" rx="5" fill="#ffda96"/>
+<text x="440.25" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">0</text>
+<text x="440.25" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">retry</text>
+<rect x="533.0" y="130" width="177.5" height="64" rx="5" fill="#e2ebf3"/>
+<text x="621.75" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">1</text>
+<text x="621.75" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">keep</text>
+<rect x="714.5" y="130" width="177.5" height="64" rx="5" fill="#e2ebf3"/>
+<text x="803.25" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">1</text>
+<text x="803.25" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">keep</text>
+<text x="26" y="241" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">After retry</text>
+<rect x="170" y="204" width="177.5" height="64" rx="5" fill="#e2ebf3"/>
+<text x="258.75" y="230" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">0</text>
+<text x="258.75" y="253" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">already held</text>
+<rect x="351.5" y="204" width="177.5" height="64" rx="5" fill="#99e2d3"/>
+<text x="440.25" y="230" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">1</text>
+<text x="440.25" y="253" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">arrived late</text>
+<rect x="533.0" y="204" width="177.5" height="64" rx="5" fill="#e2ebf3"/>
+<text x="621.75" y="230" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">2</text>
+<text x="621.75" y="253" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">already held</text>
+<rect x="714.5" y="204" width="177.5" height="64" rx="5" fill="#e2ebf3"/>
+<text x="803.25" y="230" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">3</text>
+<text x="803.25" y="253" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">already held</text>
+</svg>

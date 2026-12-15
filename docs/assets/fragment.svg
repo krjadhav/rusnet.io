@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="221" viewBox="0 0 920 221" font-family="Helvetica,Arial,sans-serif"><title>Sequence 42   /   nine datagrams for 1,000 bytes</title><rect width="920" height="221" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">Sequence 42   /   nine datagrams for 1,000 bytes</text>
+<text x="26" y="93" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">First fragment</text>
+<rect x="170" y="56" width="141.2" height="64" rx="5" fill="#c9e6ff"/>
+<text x="240.6" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">2a 00 00 00</text>
+<text x="240.6" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">sequence</text>
+<rect x="315.2" y="56" width="141.2" height="64" rx="5" fill="#ffda96"/>
+<text x="385.79999999999995" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">00</text>
+<text x="385.79999999999995" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">ID</text>
+<rect x="460.4" y="56" width="141.2" height="64" rx="5" fill="#d6ceff"/>
+<text x="531.0" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">09</text>
+<text x="531.0" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">count</text>
+<rect x="605.5999999999999" y="56" width="286.4" height="64" rx="5" fill="#99e2d3"/>
+<text x="748.8" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Bytes 0–121</text>
+<text x="748.8" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">122 bytes</text>
+<text x="26" y="167" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Last fragment</text>
+<rect x="170" y="130" width="141.2" height="64" rx="5" fill="#c9e6ff"/>
+<text x="240.6" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">2a 00 00 00</text>
+<text x="240.6" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">sequence</text>
+<rect x="315.2" y="130" width="141.2" height="64" rx="5" fill="#ffda96"/>
+<text x="385.79999999999995" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">08</text>
+<text x="385.79999999999995" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">ID</text>
+<rect x="460.4" y="130" width="141.2" height="64" rx="5" fill="#d6ceff"/>
+<text x="531.0" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">09</text>
+<text x="531.0" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">count</text>
+<rect x="605.5999999999999" y="130" width="286.4" height="64" rx="5" fill="#99e2d3"/>
+<text x="748.8" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Bytes 976–999</text>
+<text x="748.8" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">24 bytes</text>
+</svg>

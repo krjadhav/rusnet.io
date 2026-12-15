@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="221" viewBox="0 0 920 221" font-family="Helvetica,Arial,sans-serif"><title>Player update   /   25 bytes, little endian</title><rect width="920" height="221" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">Player update   /   25 bytes, little endian</text>
+<text x="26" y="93" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Offset in bytes</text>
+<rect x="170" y="56" width="117.4046822742475" height="64" rx="5" fill="#c9e6ff"/>
+<text x="228.70234113712377" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">ID</text>
+<text x="228.70234113712377" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">0–3</text>
+<rect x="291.40468227424753" y="56" width="117.4046822742475" height="64" rx="5" fill="#99e2d3"/>
+<text x="350.1070234113713" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">X</text>
+<text x="350.1070234113713" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">4–7</text>
+<rect x="412.80936454849507" y="56" width="117.4046822742475" height="64" rx="5" fill="#99e2d3"/>
+<text x="471.51170568561884" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Y</text>
+<text x="471.51170568561884" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">8–11</text>
+<rect x="534.2140468227426" y="56" width="83.41137123745821" height="64" rx="5" fill="#ffda96"/>
+<text x="575.9197324414718" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Alive</text>
+<text x="575.9197324414718" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">12</text>
+<rect x="621.6254180602008" y="56" width="100.40802675585286" height="64" rx="5" fill="#d6ceff"/>
+<text x="671.8294314381272" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">Length</text>
+<text x="671.8294314381272" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">13–14</text>
+<rect x="726.0334448160536" y="56" width="165.9665551839465" height="64" rx="5" fill="#e2ebf3"/>
+<text x="809.0167224080268" y="82" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">UTF-8</text>
+<text x="809.0167224080268" y="105" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">15–24</text>
+<text x="26" y="167" text-anchor="start" font-weight="500" font-size="17" fill="#c8dbea">Value and hex</text>
+<rect x="170" y="130" width="117.4046822742475" height="64" rx="5" fill="#c9e6ff"/>
+<text x="228.70234113712377" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">42</text>
+<text x="228.70234113712377" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">2a 00 00 00</text>
+<rect x="291.40468227424753" y="130" width="117.4046822742475" height="64" rx="5" fill="#99e2d3"/>
+<text x="350.1070234113713" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">1.5</text>
+<text x="350.1070234113713" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">00 00 c0 3f</text>
+<rect x="412.80936454849507" y="130" width="117.4046822742475" height="64" rx="5" fill="#99e2d3"/>
+<text x="471.51170568561884" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">−2.25</text>
+<text x="471.51170568561884" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">00 00 10 c0</text>
+<rect x="534.2140468227426" y="130" width="83.41137123745821" height="64" rx="5" fill="#ffda96"/>
+<text x="575.9197324414718" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">true</text>
+<text x="575.9197324414718" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">01</text>
+<rect x="621.6254180602008" y="130" width="100.40802675585286" height="64" rx="5" fill="#d6ceff"/>
+<text x="671.8294314381272" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">10</text>
+<text x="671.8294314381272" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">0a 00</text>
+<rect x="726.0334448160536" y="130" width="165.9665551839465" height="64" rx="5" fill="#e2ebf3"/>
+<text x="809.0167224080268" y="156" text-anchor="middle" font-weight="600" font-size="18" fill="#122739">player-one</text>
+<text x="809.0167224080268" y="179" text-anchor="middle" font-weight="500" font-size="15" fill="#122739">70 6c … 6e 65</text>
+</svg>

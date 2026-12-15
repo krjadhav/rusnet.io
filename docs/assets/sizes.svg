@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="276" viewBox="0 0 920 276" font-family="Helvetica,Arial,sans-serif"><title>64 entities   /   bytes per snapshot</title><rect width="920" height="276" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">64 entities   /   bytes per snapshot</text>
+<text x="26" y="109" text-anchor="start" font-weight="500" font-size="18" fill="#e3eff7">Bit writer</text>
+<rect x="155" y="88" width="262" height="29" rx="5" fill="#99e2d3"/>
+<text x="891" y="109" text-anchor="end" font-weight="600" font-size="18" fill="#fff">960 B</text>
+<text x="26" y="153" text-anchor="start" font-weight="500" font-size="18" fill="#e3eff7">bitcode</text>
+<rect x="155" y="132" width="458" height="29" rx="5" fill="#c9e6ff"/>
+<text x="891" y="153" text-anchor="end" font-weight="600" font-size="18" fill="#fff">1,677 B</text>
+<text x="26" y="197" text-anchor="start" font-weight="500" font-size="18" fill="#e3eff7">Byte writer</text>
+<rect x="155" y="176" width="577" height="29" rx="5" fill="#ffda96"/>
+<text x="891" y="197" text-anchor="end" font-weight="600" font-size="18" fill="#fff">2,112 B</text>
+<text x="26" y="241" text-anchor="start" font-weight="500" font-size="18" fill="#e3eff7">rkyv</text>
+<rect x="155" y="220" width="631" height="29" rx="5" fill="#d6ceff"/>
+<text x="891" y="241" text-anchor="end" font-weight="600" font-size="18" fill="#fff">2,312 B</text>
+<path d="M475 77V256" stroke="#fff" stroke-width="3" stroke-dasharray="4 4"/>
+<text x="475" y="67" text-anchor="middle" font-weight="500" font-size="16" fill="#fff">1,173-byte message limit</text>
+</svg>

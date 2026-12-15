@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="295" viewBox="0 0 920 295" font-family="Helvetica,Arial,sans-serif"><title>Ordered delivery   /   second arrives first</title><rect width="920" height="295" rx="14" fill="#11263b"/>
+<text x="26" y="37" text-anchor="start" font-weight="600" font-size="21" fill="#fff">Ordered delivery   /   second arrives first</text>
+<text x="130" y="77" text-anchor="middle" font-weight="600" font-size="19" fill="#fff">Client</text>
+<path d="M130 90 V275" stroke="#849daf" stroke-width="2"/>
+<text x="790" y="77" text-anchor="middle" font-weight="600" font-size="19" fill="#fff">Server</text>
+<path d="M790 90 V275" stroke="#849daf" stroke-width="2"/>
+<path d="M130 114 H790" stroke="#99e2d3" stroke-width="2"/><path d="M790 114 l-15 -7 v14Z" fill="#99e2d3"/>
+<rect x="230" y="94" width="460" height="40" rx="5" fill="#99e2d3"/>
+<text x="460" y="120" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">Sequence 1 arrives   ·   hold “second”</text>
+<path d="M130 173 H790" stroke="#99e2d3" stroke-width="2"/><path d="M790 173 l-15 -7 v14Z" fill="#99e2d3"/>
+<rect x="230" y="153" width="460" height="40" rx="5" fill="#99e2d3"/>
+<text x="460" y="179" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">Sequence 0 arrives   ·   release “first”, “second”</text>
+<path d="M130 232 H790" stroke="#c9e6ff" stroke-width="2"/><path d="M130 232 l15 -7 v14Z" fill="#c9e6ff"/>
+<rect x="230" y="212" width="460" height="40" rx="5" fill="#c9e6ff"/>
+<text x="460" y="238" text-anchor="middle" font-weight="600" font-size="17" fill="#122739">Ack 1   ·   bit 0 also acknowledges sequence 0</text>
+</svg>
