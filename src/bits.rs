@@ -20,10 +20,19 @@ pub enum BitsError {
 }
 
 /// Packs values into a byte buffer at bit granularity.
+///
+/// Writes go through a 64-bit scratch accumulator: each field is merged
+/// into the scratch with one shift/or, and whole bytes are flushed to the
+/// buffer in bulk. Invariants between calls: `scratch_bits == bit_len % 8`,
+/// `scratch` holds exactly those pending bits, and `buf` holds
+/// `ceil(bit_len / 8)` bytes whose last byte (when `scratch_bits > 0`) is
+/// the pending partial byte, so [`BitWriter::as_bytes`] is always current.
 #[derive(Debug, Default, Clone)]
 pub struct BitWriter {
     buf: Vec<u8>,
     bit_len: usize,
+    scratch: u64,
+    scratch_bits: u32,
 }
 
 impl BitWriter {
@@ -62,25 +71,44 @@ impl BitWriter {
     #[inline]
     pub fn write_bits(&mut self, value: u64, num_bits: u32) {
         debug_assert!((1..=64).contains(&num_bits), "bit count out of range");
-        let mut value = if num_bits == 64 {
+        let value = if num_bits == 64 {
             value
         } else {
             value & ((1u64 << num_bits) - 1)
         };
-        let mut remaining = num_bits as usize;
-        while remaining > 0 {
-            let byte_idx = self.bit_len / 8;
-            let bit_off = self.bit_len % 8;
-            if bit_off == 0 {
-                self.buf.push(0);
+        // The pending partial byte lives in both `scratch` and `buf`'s last
+        // slot; drop the slot so flushed bytes append at the right place.
+        if self.scratch_bits > 0 {
+            self.buf.pop();
+        }
+        if self.scratch_bits + num_bits <= 64 {
+            self.scratch |= value << self.scratch_bits;
+            self.scratch_bits += num_bits;
+            let full = (self.scratch_bits / 8) as usize;
+            if full > 0 {
+                for &b in &self.scratch.to_le_bytes()[..full] {
+                    self.buf.push(b);
+                }
+                self.scratch = if full == 8 {
+                    0
+                } else {
+                    self.scratch >> (full * 8)
+                };
+                self.scratch_bits -= (full * 8) as u32;
             }
-            let space = 8 - bit_off;
-            let chunk = space.min(remaining);
-            let mask = byte_mask(chunk);
-            self.buf[byte_idx] |= ((value as u8) & mask) << bit_off;
-            value >>= chunk;
-            self.bit_len += chunk;
-            remaining -= chunk;
+        } else {
+            // The field straddles the scratch boundary: fill the scratch,
+            // flush all eight bytes, and keep the remainder (< 8 bits,
+            // since `scratch_bits < 8` on entry) as the new partial byte.
+            let fill = 64 - self.scratch_bits;
+            self.scratch |= value << self.scratch_bits;
+            self.buf.extend_from_slice(&self.scratch.to_le_bytes());
+            self.scratch = value >> fill;
+            self.scratch_bits = num_bits - fill;
+        }
+        self.bit_len += num_bits as usize;
+        if self.scratch_bits > 0 {
+            self.buf.push(self.scratch as u8);
         }
     }
 
@@ -98,12 +126,6 @@ impl BitWriter {
             self.write_bits(0, (8 - rem) as u32);
         }
     }
-}
-
-/// Mask for the low `chunk` bits of a byte; `chunk` may be 8, where a
-/// literal `1u8 << 8` would overflow.
-fn byte_mask(chunk: usize) -> u8 {
-    if chunk >= 8 { 0xFF } else { (1u8 << chunk) - 1 }
 }
 
 #[cold]
@@ -155,21 +177,28 @@ impl<'a> BitReader<'a> {
         if self.remaining() < num_bits as usize {
             return Err(overrun(num_bits, self.remaining() as u32));
         }
-        let mut value = 0u64;
-        let mut written = 0usize;
-        let mut remaining = num_bits as usize;
-        while remaining > 0 {
-            let byte_idx = self.bit_pos / 8;
-            let bit_off = self.bit_pos % 8;
-            let space = 8 - bit_off;
-            let chunk = space.min(remaining);
-            let mask = byte_mask(chunk);
-            let bits = (self.buf[byte_idx] >> bit_off) & mask;
-            value |= u64::from(bits) << written;
-            written += chunk;
-            self.bit_pos += chunk;
-            remaining -= chunk;
+        // Load an 8-byte little-endian window at the current byte and
+        // shift the field out of it. Only a field that starts unaligned
+        // and is wider than `64 - bit_off` needs bits from a ninth byte;
+        // the overrun check above guarantees that byte exists.
+        let byte_idx = self.bit_pos / 8;
+        let bit_off = (self.bit_pos % 8) as u32;
+        let avail = self.buf.len() - byte_idx;
+        let window = if avail >= 8 {
+            u64::from_le_bytes(self.buf[byte_idx..byte_idx + 8].try_into().unwrap())
+        } else {
+            let mut tmp = [0u8; 8];
+            tmp[..avail].copy_from_slice(&self.buf[byte_idx..]);
+            u64::from_le_bytes(tmp)
+        };
+        let mut value = window >> bit_off;
+        if num_bits > 64 - bit_off {
+            value |= u64::from(self.buf[byte_idx + 8]) << (64 - bit_off);
         }
+        if num_bits < 64 {
+            value &= (1u64 << num_bits) - 1;
+        }
+        self.bit_pos += num_bits as usize;
         Ok(value)
     }
 
@@ -274,6 +303,40 @@ mod tests {
         assert_eq!(r.read_bits(3).unwrap(), 0b111);
         r.align();
         assert_eq!(r.read_bits(8).unwrap(), 0xAB);
+    }
+
+    #[test]
+    fn unaligned_wide_fields_round_trip() {
+        // Every starting offset 1..=7 with a 64-bit field exercises the
+        // writer's scratch-straddle path and the reader's ninth byte.
+        for offset in 1..8u32 {
+            let mut w = BitWriter::new();
+            w.write_bits(0x7F, offset);
+            w.write_bits(0xDEAD_BEEF_CAFE_F00D, 64);
+            w.write_bits(0b101, 3);
+            assert_eq!(w.bit_len(), offset as usize + 67);
+            assert_eq!(w.byte_len(), w.as_bytes().len());
+            let (bytes, bit_len) = w.into_bytes();
+            let mut r = BitReader::new(&bytes, bit_len).unwrap();
+            assert_eq!(r.read_bits(offset).unwrap(), 0x7F & ((1u64 << offset) - 1));
+            assert_eq!(r.read_bits(64).unwrap(), 0xDEAD_BEEF_CAFE_F00D);
+            assert_eq!(r.read_bits(3).unwrap(), 0b101);
+            assert_eq!(r.remaining(), 0);
+        }
+    }
+
+    #[test]
+    fn as_bytes_is_current_mid_stream() {
+        let mut w = BitWriter::new();
+        w.write_bits(0b101, 3);
+        assert_eq!(w.as_bytes(), &[0b0000_0101]);
+        assert_eq!(w.byte_len(), 1);
+        w.write_bits(0xFF, 8);
+        assert_eq!(w.as_bytes(), &[0b1111_1101, 0b0000_0111]);
+        w.write_bits(1, 5);
+        assert_eq!(w.bit_len(), 16);
+        assert_eq!(w.as_bytes(), &[0b1111_1101, 0b0000_1111]);
+        assert_eq!(w.byte_len(), 2);
     }
 
     #[test]
