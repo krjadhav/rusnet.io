@@ -182,9 +182,21 @@ impl Quantizer {
     }
 
     /// Encodes `value` as an unsigned integer in `0..=2^bits - 1`.
+    ///
+    /// Non-finite values clamp like finite ones (`+inf` to `max`, `-inf`
+    /// to `min`); `NaN` encodes as 0.
     pub fn encode(&self, value: f32) -> u32 {
         let clamped = value.clamp(self.min, self.max);
-        ((clamped - self.min) as f64 * self.encode_scale).round() as u32
+        // The scaled value is non-negative (clamped >= min, scale >= 0),
+        // so `+ 0.5` then truncating cast is round-half-away-from-zero
+        // without the software `f64::round` sequence the baseline target
+        // (no SSE4.1 `roundsd`) emits. Identical to `.round() as u32` for
+        // every non-negative scaled value except the single f64 just
+        // below 0.5, where the addition rounds up to 1.0 and the result
+        // is one level high — under 2^-53 of a step past the half-step
+        // error bound. NaN propagates through clamp and the addition,
+        // and `NaN as u32` is 0, exactly as with `.round()`.
+        (((clamped - self.min) as f64 * self.encode_scale) + 0.5) as u32
     }
 
     /// Decodes an integer produced by [`Quantizer::encode`].
@@ -273,6 +285,38 @@ mod tests {
     }
 
     #[test]
+    fn quantizer_encode_half_cases_and_nonfinite() {
+        // Range 0..=255 at 8 bits has encode_scale exactly 1, so the
+        // scaled value is the input itself and half cases are exact.
+        let q = Quantizer::new(0.0, 255.0, 8).unwrap();
+        for k in 0..=254u32 {
+            // Exact halves round away from zero (up, here).
+            assert_eq!(q.encode(k as f32 + 0.5), k + 1, "k={k}");
+            assert_eq!(q.encode(k as f32), k, "k={k}");
+        }
+        assert_eq!(q.encode(255.0), 255);
+        // One f32 ulp either side of a half.
+        let below_half = f32::from_bits(0.5f32.to_bits() - 1);
+        let above_half = f32::from_bits(0.5f32.to_bits() + 1);
+        assert_eq!(q.encode(below_half), 0);
+        assert_eq!(q.encode(above_half), 1);
+        let below_one_half = f32::from_bits(1.5f32.to_bits() - 1);
+        assert_eq!(q.encode(below_one_half), 1);
+        // Non-finite inputs: infinities clamp to the endpoints, NaN is 0
+        // (the pre-existing `.round() as u32` behaviour, preserved).
+        assert_eq!(q.encode(f32::INFINITY), 255);
+        assert_eq!(q.encode(f32::NEG_INFINITY), 0);
+        assert_eq!(q.encode(f32::NAN), 0);
+        // Same at full width, where the scaled value nears 2^32.
+        let wide = Quantizer::new(-2048.0, 2048.0, 32).unwrap();
+        assert_eq!(wide.encode(f32::INFINITY), u32::MAX);
+        assert_eq!(wide.encode(f32::NEG_INFINITY), 0);
+        assert_eq!(wide.encode(f32::NAN), 0);
+        assert_eq!(wide.encode(2048.0), u32::MAX);
+        assert_eq!(wide.encode(-2048.0), 0);
+    }
+
+    #[test]
     fn quantizer_rejects_bad_config() {
         assert!(Quantizer::new(0.0, 1.0, 0).is_err());
         assert!(Quantizer::new(0.0, 1.0, 33).is_err());
@@ -343,6 +387,31 @@ mod proptests {
             // magnitude of the output (the decode result is an f32).
             let ulp = f32::EPSILON * min.abs().max(max.abs());
             prop_assert!(err <= q.max_error() * 1.01 + ulp, "err={err} bound={}", q.max_error());
+        }
+
+        /// Encode matches the reference `round()` formula, including
+        /// values outside the range (which clamp). The one permitted
+        /// deviation is the documented f64 edge: a scaled value within
+        /// half an ulp below 0.5 rounds up to level 1 instead of 0.
+        #[test]
+        fn quantizer_encode_matches_round_reference(
+            min in -10000.0f32..0.0,
+            span in 0.1f32..20000.0,
+            bits in 1u32..=32,
+            t in -0.1f32..=1.1,
+        ) {
+            let max = min + span;
+            let q = Quantizer::new(min, max, bits).unwrap();
+            let v = min + t * span;
+            let levels = ((1u64 << bits) - 1) as u32;
+            let scaled = (v.clamp(min, max) - min) as f64
+                * (levels as f64 / (max - min) as f64);
+            let reference = scaled.round() as u32;
+            let got = q.encode(v);
+            prop_assert!(
+                got == reference || (scaled < 0.5 && got == reference + 1),
+                "v={v} scaled={scaled} got={got} reference={reference}"
+            );
         }
     }
 }
