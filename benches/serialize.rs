@@ -89,14 +89,17 @@ fn vel_q() -> Quantizer {
 }
 
 fn encode_bits(entities: &[Entity]) -> (Vec<u8>, usize) {
+    // Construct once per snapshot, as real callers do; per-field
+    // construction would measure Quantizer::new, not encoding.
+    let (pos_q, vel_q) = (pos_q(), vel_q());
     let mut w = BitWriter::new();
     for e in entities {
         w.write_bits(u64::from(e.id), 16);
         for v in e.pos {
-            w.write_bits(u64::from(pos_q().encode(v)), 16);
+            w.write_bits(u64::from(pos_q.encode(v)), 16);
         }
         for v in e.vel {
-            w.write_bits(u64::from(vel_q().encode(v)), 16);
+            w.write_bits(u64::from(vel_q.encode(v)), 16);
         }
         w.write_bits(u64::from(e.health), 7);
         w.write_bool(e.alive);
@@ -105,19 +108,20 @@ fn encode_bits(entities: &[Entity]) -> (Vec<u8>, usize) {
 }
 
 fn decode_bits(bytes: &[u8], bit_len: usize, count: usize) -> Vec<Entity> {
+    let (pos_q, vel_q) = (pos_q(), vel_q());
     let mut r = BitReader::new(bytes, bit_len).unwrap();
     (0..count)
         .map(|_| Entity {
             id: r.read_bits(16).unwrap() as u32,
             pos: [
-                pos_q().decode(r.read_bits(16).unwrap() as u32),
-                pos_q().decode(r.read_bits(16).unwrap() as u32),
-                pos_q().decode(r.read_bits(16).unwrap() as u32),
+                pos_q.decode(r.read_bits(16).unwrap() as u32),
+                pos_q.decode(r.read_bits(16).unwrap() as u32),
+                pos_q.decode(r.read_bits(16).unwrap() as u32),
             ],
             vel: [
-                vel_q().decode(r.read_bits(16).unwrap() as u32),
-                vel_q().decode(r.read_bits(16).unwrap() as u32),
-                vel_q().decode(r.read_bits(16).unwrap() as u32),
+                vel_q.decode(r.read_bits(16).unwrap() as u32),
+                vel_q.decode(r.read_bits(16).unwrap() as u32),
+                vel_q.decode(r.read_bits(16).unwrap() as u32),
             ],
             health: r.read_bits(7).unwrap() as u32,
             alive: r.read_bool().unwrap(),

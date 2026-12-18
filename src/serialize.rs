@@ -118,11 +118,24 @@ impl<T: Serialize> Serialize for Option<T> {
 ///
 /// Maps `[min, max]` onto `0..=2^bits - 1`. Reconstruction error is at most
 /// half a step, `(max - min) / 2^bits`. Values outside the range clamp.
+///
+/// The scale factors are precomputed at construction, so encoding and
+/// decoding are a multiply each instead of a division per float. Construct
+/// once and reuse: constructing per field would put the divisions back on
+/// the hot path. Fields are private so the cached factors cannot go stale
+/// through mutation; read them back with [`Quantizer::min`],
+/// [`Quantizer::max`] and [`Quantizer::bits`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quantizer {
-    pub min: f32,
-    pub max: f32,
-    pub bits: u32,
+    min: f32,
+    max: f32,
+    bits: u32,
+    /// Largest raw value, `2^bits - 1`.
+    levels: u32,
+    /// `levels / (max - min)`, for encode.
+    encode_scale: f64,
+    /// `(max - min) / levels`, for decode.
+    decode_step: f32,
 }
 
 impl Quantizer {
@@ -134,7 +147,33 @@ impl Quantizer {
         if !min.is_finite() || !max.is_finite() || max <= min {
             return Err(QuantizeError::InvalidRange { min, max });
         }
-        Ok(Self { min, max, bits })
+        let levels = ((1u64 << bits) - 1) as u32;
+        let span = max - min;
+        Ok(Self {
+            min,
+            max,
+            bits,
+            levels,
+            // f64: for bits > 20 the scaled value exceeds f32's 24-bit
+            // mantissa and the rounding error eats the half-step bound.
+            encode_scale: levels as f64 / span as f64,
+            decode_step: span / levels as f32,
+        })
+    }
+
+    /// Lower bound of the quantized range.
+    pub fn min(&self) -> f32 {
+        self.min
+    }
+
+    /// Upper bound of the quantized range.
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
+    /// Bit width of the encoded values.
+    pub fn bits(&self) -> u32 {
+        self.bits
     }
 
     /// Worst-case reconstruction error: half a quantization step.
@@ -145,19 +184,12 @@ impl Quantizer {
     /// Encodes `value` as an unsigned integer in `0..=2^bits - 1`.
     pub fn encode(&self, value: f32) -> u32 {
         let clamped = value.clamp(self.min, self.max);
-        // f64 intermediate: for bits > 20 the product t * levels exceeds
-        // f32's 24-bit mantissa and the rounding error eats the half-step
-        // bound.
-        let t = (clamped - self.min) as f64 / (self.max - self.min) as f64;
-        let levels = (1u64 << self.bits) - 1;
-        (t * levels as f64).round() as u32
+        ((clamped - self.min) as f64 * self.encode_scale).round() as u32
     }
 
     /// Decodes an integer produced by [`Quantizer::encode`].
     pub fn decode(&self, raw: u32) -> f32 {
-        let levels = (1u64 << self.bits) - 1;
-        let t = raw.min(levels as u32) as f32 / levels as f32;
-        self.min + t * (self.max - self.min)
+        self.min + raw.min(self.levels) as f32 * self.decode_step
     }
 }
 
@@ -220,6 +252,24 @@ mod tests {
         assert_eq!(q.encode(5.0), 255);
         assert_eq!(q.decode(q.encode(-5.0)), 0.0);
         assert_eq!(q.decode(q.encode(5.0)), 1.0);
+    }
+
+    #[test]
+    fn quantizer_accessors_and_endpoints() {
+        // Endpoints must survive the precomputed scale/step exactly, and
+        // the accessors must report the construction parameters.
+        for bits in [1, 8, 16, 24, 32] {
+            let q = Quantizer::new(-2048.0, 2048.0, bits).unwrap();
+            assert_eq!((q.min(), q.max(), q.bits()), (-2048.0, 2048.0, bits));
+            assert_eq!(q.encode(-2048.0), 0);
+            assert_eq!(q.encode(2048.0), ((1u64 << bits) - 1) as u32);
+            assert_eq!(q.decode(0), -2048.0);
+            assert_eq!(q.decode(u32::MAX), 2048.0);
+            // Midpoint round-trips within the advertised bound even at
+            // widths where the scaled value needs the f64 intermediate.
+            let err = (q.decode(q.encode(0.0)) - 0.0).abs();
+            assert!(err <= q.max_error() + 1e-3, "bits={bits} err={err}");
+        }
     }
 
     #[test]
