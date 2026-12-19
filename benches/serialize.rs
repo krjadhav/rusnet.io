@@ -92,7 +92,9 @@ fn encode_bits(entities: &[Entity]) -> (Vec<u8>, usize) {
     // Construct once per snapshot, as real callers do; per-field
     // construction would measure Quantizer::new, not encoding.
     let (pos_q, vel_q) = (pos_q(), vel_q());
-    let mut w = BitWriter::new();
+    // 120 bits per entity (16 id + 6x16 quantized + 7 health + 1 alive);
+    // the caller knows the packed size, so reserve it up front.
+    let mut w = BitWriter::with_capacity((entities.len() * 120).div_ceil(8));
     for e in entities {
         w.write_bits(u64::from(e.id), 16);
         for v in e.pos {

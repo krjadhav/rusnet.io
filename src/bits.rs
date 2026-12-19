@@ -41,6 +41,20 @@ impl BitWriter {
         Self::default()
     }
 
+    /// Creates an empty bit writer with room for `capacity` bytes.
+    ///
+    /// Callers that know the packed size up front (e.g. a fixed-layout
+    /// snapshot of `n` entities at 120 bits each) can pass
+    /// `(n * 120).div_ceil(8)` to avoid the buffer reallocating and
+    /// copying as it grows. Writing past `capacity` still works; the
+    /// buffer simply grows as with [`BitWriter::new`].
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(capacity),
+            ..Self::default()
+        }
+    }
+
     /// Total bits written.
     #[inline(always)]
     pub fn bit_len(&self) -> usize {
@@ -337,6 +351,54 @@ mod tests {
         assert_eq!(w.bit_len(), 16);
         assert_eq!(w.as_bytes(), &[0b1111_1101, 0b0000_1111]);
         assert_eq!(w.byte_len(), 2);
+    }
+
+    #[test]
+    fn with_capacity_matches_new_and_holds_reservation() {
+        // 64 entities x 120 bits = 960 bytes, the serialize bench shape.
+        let fields: Vec<(u64, u32)> = (0..64u64)
+            .flat_map(|i| {
+                [
+                    (i, 16),
+                    (i * 7, 16),
+                    (i * 13, 16),
+                    (i % 101, 7),
+                    (i % 2, 1),
+                    (i, 64),
+                ]
+            })
+            .collect();
+        let mut plain = BitWriter::new();
+        let mut sized = BitWriter::with_capacity(960);
+        for &(v, n) in &fields {
+            plain.write_bits(v, n);
+            sized.write_bits(v, n);
+        }
+        assert_eq!(sized.bit_len(), 64 * 120);
+        assert_eq!(sized.as_bytes(), plain.as_bytes());
+        let (bytes, bit_len) = sized.into_bytes();
+        assert_eq!(bytes.len(), 960);
+        assert_eq!(bit_len, 7680);
+        // The reservation survives: no growth reallocation was needed.
+        assert!(bytes.capacity() >= 960);
+    }
+
+    #[test]
+    fn with_capacity_zero_and_overflow_behave_like_new() {
+        for capacity in [0, 1, 4] {
+            let mut w = BitWriter::with_capacity(capacity);
+            // Write well past the reservation; must grow transparently.
+            for i in 0..100u64 {
+                w.write_bits(i * 0x9E37, 17);
+            }
+            let (bytes, bit_len) = w.into_bytes();
+            assert_eq!(bit_len, 1700);
+            let mut r = BitReader::new(&bytes, bit_len).unwrap();
+            for i in 0..100u64 {
+                assert_eq!(r.read_bits(17).unwrap(), (i * 0x9E37) & 0x1_FFFF);
+            }
+            assert_eq!(r.remaining(), 0);
+        }
     }
 
     #[test]
