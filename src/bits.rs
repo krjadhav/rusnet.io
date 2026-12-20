@@ -23,14 +23,15 @@ pub enum BitsError {
 ///
 /// Writes go through a 64-bit scratch accumulator: each field is merged
 /// into the scratch with one shift/or, and whole bytes are flushed to the
-/// buffer in bulk. Invariants between calls: `scratch_bits == bit_len % 8`,
-/// `scratch` holds exactly those pending bits, and `buf` holds
-/// `ceil(bit_len / 8)` bytes whose last byte (when `scratch_bits > 0`) is
-/// the pending partial byte, so [`BitWriter::as_bytes`] is always current.
+/// buffer one at a time as they fill. Invariants between calls:
+/// `scratch_bits < 8`, `scratch` holds exactly those pending bits, and
+/// `buf` holds `ceil(bit_len / 8)` bytes whose last byte (when
+/// `scratch_bits > 0`) is the pending partial byte, so
+/// [`BitWriter::as_bytes`] is always current. The total bit length is
+/// derived from `buf` and `scratch_bits` rather than tracked per write.
 #[derive(Debug, Default, Clone)]
 pub struct BitWriter {
     buf: Vec<u8>,
-    bit_len: usize,
     scratch: u64,
     scratch_bits: u32,
 }
@@ -58,7 +59,9 @@ impl BitWriter {
     /// Total bits written.
     #[inline(always)]
     pub fn bit_len(&self) -> usize {
-        self.bit_len
+        // `buf` includes the pending partial byte when `scratch_bits > 0`.
+        let full_bytes = self.buf.len() - usize::from(self.scratch_bits > 0);
+        full_bytes * 8 + self.scratch_bits as usize
     }
 
     /// Total bytes occupied (partial trailing byte counts).
@@ -74,7 +77,8 @@ impl BitWriter {
 
     /// Consumes the writer, returning bytes and the exact bit length.
     pub fn into_bytes(self) -> (Vec<u8>, usize) {
-        (self.buf, self.bit_len)
+        let bit_len = self.bit_len();
+        (self.buf, bit_len)
     }
 
     /// Writes the low `num_bits` of `value`. Values that do not fit are
@@ -85,11 +89,9 @@ impl BitWriter {
     #[inline]
     pub fn write_bits(&mut self, value: u64, num_bits: u32) {
         debug_assert!((1..=64).contains(&num_bits), "bit count out of range");
-        let value = if num_bits == 64 {
-            value
-        } else {
-            value & ((1u64 << num_bits) - 1)
-        };
+        // Branchless mask: `u64::MAX >> (64 - num_bits)` is exact for the
+        // whole documented range, including `num_bits == 64` (shift by 0).
+        let value = value & (u64::MAX >> (64 - num_bits));
         // The pending partial byte lives in both `scratch` and `buf`'s last
         // slot; drop the slot so flushed bytes append at the right place.
         if self.scratch_bits > 0 {
@@ -98,17 +100,12 @@ impl BitWriter {
         if self.scratch_bits + num_bits <= 64 {
             self.scratch |= value << self.scratch_bits;
             self.scratch_bits += num_bits;
-            let full = (self.scratch_bits / 8) as usize;
-            if full > 0 {
-                for &b in &self.scratch.to_le_bytes()[..full] {
-                    self.buf.push(b);
-                }
-                self.scratch = if full == 8 {
-                    0
-                } else {
-                    self.scratch >> (full * 8)
-                };
-                self.scratch_bits -= (full * 8) as u32;
+            // Flush whole bytes, shifting the scratch down as we go so
+            // the remainder is already in place for the next field.
+            while self.scratch_bits >= 8 {
+                self.buf.push(self.scratch as u8);
+                self.scratch >>= 8;
+                self.scratch_bits -= 8;
             }
         } else {
             // The field straddles the scratch boundary: fill the scratch,
@@ -120,7 +117,6 @@ impl BitWriter {
             self.scratch = value >> fill;
             self.scratch_bits = num_bits - fill;
         }
-        self.bit_len += num_bits as usize;
         if self.scratch_bits > 0 {
             self.buf.push(self.scratch as u8);
         }
@@ -135,9 +131,10 @@ impl BitWriter {
     /// Pads with zero bits to the next byte boundary.
     #[inline]
     pub fn align(&mut self) {
-        let rem = self.bit_len % 8;
+        // `scratch_bits == bit_len % 8` between calls.
+        let rem = self.scratch_bits;
         if rem != 0 {
-            self.write_bits(0, (8 - rem) as u32);
+            self.write_bits(0, 8 - rem);
         }
     }
 }
@@ -399,6 +396,41 @@ mod tests {
             }
             assert_eq!(r.remaining(), 0);
         }
+    }
+
+    #[test]
+    fn bit_len_and_as_bytes_current_after_every_write() {
+        // Guards the derived bit_len: after each write (including 64-bit
+        // straddles and align), bit_len/byte_len/as_bytes must agree with
+        // the cumulative field widths.
+        let fields: [(u64, u32); 8] = [
+            (0b101, 3),
+            (0xFF, 8),
+            (u64::MAX, 64),
+            (1, 1),
+            (0x1_FFFF, 17),
+            (0xDEAD_BEEF, 32),
+            (0x7F, 7),
+            (0, 64),
+        ];
+        let mut w = BitWriter::new();
+        assert_eq!(w.bit_len(), 0);
+        assert_eq!(w.byte_len(), 0);
+        assert_eq!(w.as_bytes(), &[] as &[u8]);
+        let mut total = 0usize;
+        for &(v, n) in &fields {
+            w.write_bits(v, n);
+            total += n as usize;
+            assert_eq!(w.bit_len(), total);
+            assert_eq!(w.byte_len(), total.div_ceil(8));
+            assert_eq!(w.as_bytes().len(), w.byte_len());
+        }
+        w.align();
+        assert_eq!(w.bit_len() % 8, 0);
+        assert_eq!(w.byte_len(), w.bit_len() / 8);
+        let (bytes, bit_len) = w.into_bytes();
+        assert_eq!(bit_len, total.div_ceil(8) * 8);
+        assert_eq!(bytes.len(), bit_len / 8);
     }
 
     #[test]
