@@ -182,33 +182,39 @@ impl<'a> BitReader<'a> {
     /// Reads `num_bits` bits, least-significant bit first.
     #[inline]
     pub fn read_bits(&mut self, num_bits: u32) -> Result<u64, BitsError> {
-        if !(1..=64).contains(&num_bits) {
+        // One unsigned compare covers the whole `1..=64` range: 0 wraps
+        // to `u32::MAX`, and anything above 64 stays above 63.
+        if num_bits.wrapping_sub(1) >= 64 {
             return Err(invalid_bit_count(num_bits));
         }
-        if self.remaining() < num_bits as usize {
-            return Err(overrun(num_bits, self.remaining() as u32));
+        let remaining = self.bit_len - self.bit_pos;
+        if remaining < num_bits as usize {
+            return Err(overrun(num_bits, remaining as u32));
         }
         // Load an 8-byte little-endian window at the current byte and
         // shift the field out of it. Only a field that starts unaligned
         // and is wider than `64 - bit_off` needs bits from a ninth byte;
         // the overrun check above guarantees that byte exists.
-        let byte_idx = self.bit_pos / 8;
-        let bit_off = (self.bit_pos % 8) as u32;
-        let avail = self.buf.len() - byte_idx;
-        let window = if avail >= 8 {
-            u64::from_le_bytes(self.buf[byte_idx..byte_idx + 8].try_into().unwrap())
-        } else {
-            let mut tmp = [0u8; 8];
-            tmp[..avail].copy_from_slice(&self.buf[byte_idx..]);
-            u64::from_le_bytes(tmp)
+        let byte_idx = self.bit_pos >> 3;
+        let bit_off = (self.bit_pos & 7) as u32;
+        let rest = &self.buf[byte_idx..];
+        let window = match rest.first_chunk::<8>() {
+            Some(chunk) => u64::from_le_bytes(*chunk),
+            None => {
+                // Fewer than 8 bytes left in the buffer: zero-pad. The
+                // overrun check guarantees the field itself is present.
+                let mut tmp = [0u8; 8];
+                tmp[..rest.len()].copy_from_slice(rest);
+                u64::from_le_bytes(tmp)
+            }
         };
         let mut value = window >> bit_off;
         if num_bits > 64 - bit_off {
             value |= u64::from(self.buf[byte_idx + 8]) << (64 - bit_off);
         }
-        if num_bits < 64 {
-            value &= (1u64 << num_bits) - 1;
-        }
+        // Branchless mask, exact for `1..=64` (`num_bits == 64` shifts
+        // by 0); mirrors the writer's mask in `write_bits`.
+        value &= u64::MAX >> (64 - num_bits);
         self.bit_pos += num_bits as usize;
         Ok(value)
     }
@@ -431,6 +437,43 @@ mod tests {
         let (bytes, bit_len) = w.into_bytes();
         assert_eq!(bit_len, total.div_ceil(8) * 8);
         assert_eq!(bytes.len(), bit_len / 8);
+    }
+
+    #[test]
+    fn reads_ending_in_short_tail_match_writer() {
+        // Fields that end within the last 8 bytes of the buffer take the
+        // zero-padded window path; sweep offsets and widths so reads
+        // land at every distance from the end, including exact-end
+        // 64-bit fields (branchless mask shift-by-0 case).
+        for offset in 0..8u32 {
+            for width in [1u32, 7, 8, 16, 33, 63, 64] {
+                let mut w = BitWriter::new();
+                if offset > 0 {
+                    w.write_bits(0x55, offset);
+                }
+                let value = 0xDEAD_BEEF_CAFE_F00Du64;
+                w.write_bits(value, width);
+                let (bytes, bit_len) = w.into_bytes();
+                let mut r = BitReader::new(&bytes, bit_len).unwrap();
+                if offset > 0 {
+                    assert_eq!(r.read_bits(offset).unwrap(), 0x55 & ((1u64 << offset) - 1));
+                }
+                let expected = value & (u64::MAX >> (64 - width));
+                assert_eq!(
+                    r.read_bits(width).unwrap(),
+                    expected,
+                    "offset {offset} width {width}"
+                );
+                assert_eq!(r.remaining(), 0);
+            }
+        }
+        // The wrapping-sub validation rejects the extremes too.
+        let mut r = BitReader::new(&[0xFF; 8], 64).unwrap();
+        assert_eq!(
+            r.read_bits(u32::MAX),
+            Err(BitsError::InvalidBitCount(u32::MAX))
+        );
+        assert_eq!(r.remaining(), 64);
     }
 
     #[test]
