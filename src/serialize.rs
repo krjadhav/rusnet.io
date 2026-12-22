@@ -185,6 +185,7 @@ impl Quantizer {
     ///
     /// Non-finite values clamp like finite ones (`+inf` to `max`, `-inf`
     /// to `min`); `NaN` encodes as 0.
+    #[inline]
     pub fn encode(&self, value: f32) -> u32 {
         let clamped = value.clamp(self.min, self.max);
         // The scaled value is non-negative (clamped >= min, scale >= 0),
