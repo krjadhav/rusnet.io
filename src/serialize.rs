@@ -117,7 +117,8 @@ impl<T: Serialize> Serialize for Option<T> {
 /// Fixed-point float packing for bit-level streams.
 ///
 /// Maps `[min, max]` onto `0..=2^bits - 1`. Reconstruction error is at most
-/// half a step, `(max - min) / 2^bits`. Values outside the range clamp.
+/// [`Quantizer::max_error`]: half a quantization step plus the rounding of
+/// the decoded `f32`. Values outside the range clamp.
 ///
 /// The scale factors are precomputed at construction, so encoding and
 /// decoding are a multiply each instead of a division per float. Construct
@@ -135,7 +136,7 @@ pub struct Quantizer {
     /// `levels / (max - min)`, for encode.
     encode_scale: f64,
     /// `(max - min) / levels`, for decode.
-    decode_step: f32,
+    decode_step: f64,
 }
 
 impl Quantizer {
@@ -148,16 +149,25 @@ impl Quantizer {
             return Err(QuantizeError::InvalidRange { min, max });
         }
         let levels = ((1u64 << bits) - 1) as u32;
-        let span = max - min;
+        // Exact span in f64, not `max - min` in f32: the f32 subtraction
+        // rounds the span by up to half an ulp, which shifts the whole
+        // quantization grid off `[min, max]` (by up to 2^8 levels at
+        // bits = 32) and breaks the error bound below.
+        let span = max as f64 - min as f64;
         Ok(Self {
             min,
             max,
             bits,
             levels,
-            // f64: for bits > 20 the scaled value exceeds f32's 24-bit
-            // mantissa and the rounding error eats the half-step bound.
-            encode_scale: levels as f64 / span as f64,
-            decode_step: span / levels as f32,
+            // f64 both ways: for bits > 20 the scaled value exceeds
+            // f32's 24-bit mantissa, and f32 decode arithmetic
+            // (`raw as f32`, the step, the product) each round by up to
+            // half an ulp at the magnitude of the *range* — at high bit
+            // widths that is many quantization steps, far past the
+            // half-step bound. The only f32 rounding left is the final
+            // cast of the decoded value, which `max_error` accounts for.
+            encode_scale: levels as f64 / span,
+            decode_step: span / levels as f64,
         })
     }
 
@@ -176,9 +186,29 @@ impl Quantizer {
         self.bits
     }
 
-    /// Worst-case reconstruction error: half a quantization step.
+    /// Worst-case reconstruction error for values inside `[min, max]`.
+    ///
+    /// Two terms: half a quantization step, `(max - min) / (2 * levels)`,
+    /// from rounding to the nearest level on encode; plus half an ulp of
+    /// `f32` at the magnitude of the larger endpoint, from rounding the
+    /// decoded value to `f32`. (The second term dominates once the step
+    /// is finer than `f32` can represent near the endpoints — at high
+    /// bit widths the decoded `f32`, not the quantization, is the
+    /// limit.) The f64 intermediates contribute a relative error under
+    /// 2^-50, covered by the small slack factor; the result is rounded
+    /// up to the next `f32` so the returned value never understates
+    /// the bound.
     pub fn max_error(&self) -> f32 {
-        (self.max - self.min) / ((1u64 << self.bits) as f32)
+        let span = self.max as f64 - self.min as f64;
+        let half_step = span / (2.0 * self.levels as f64);
+        let output_rounding = 0.5 * f32::EPSILON as f64 * self.min.abs().max(self.max.abs()) as f64;
+        let bound = (half_step + output_rounding) * (1.0 + 1e-6);
+        let rounded = bound as f32;
+        if (rounded as f64) < bound {
+            f32::from_bits(rounded.to_bits() + 1)
+        } else {
+            rounded
+        }
     }
 
     /// Encodes `value` as an unsigned integer in `0..=2^bits - 1`.
@@ -197,12 +227,16 @@ impl Quantizer {
         // is one level high — under 2^-53 of a step past the half-step
         // error bound. NaN propagates through clamp and the addition,
         // and `NaN as u32` is 0, exactly as with `.round()`.
-        (((clamped - self.min) as f64 * self.encode_scale) + 0.5) as u32
+        // Subtract in f64 too: `(clamped - min)` in f32 rounds by up to
+        // half an ulp at the magnitude of the span, which at high bit
+        // widths is many steps and on its own nearly exhausts the
+        // `max_error` budget.
+        (((clamped as f64 - self.min as f64) * self.encode_scale) + 0.5) as u32
     }
 
     /// Decodes an integer produced by [`Quantizer::encode`].
     pub fn decode(&self, raw: u32) -> f32 {
-        self.min + raw.min(self.levels) as f32 * self.decode_step
+        (self.min as f64 + raw.min(self.levels) as f64 * self.decode_step) as f32
     }
 }
 
@@ -318,6 +352,34 @@ mod tests {
     }
 
     #[test]
+    fn quantizer_high_bits_error_bound_regression() {
+        // Proptest found this case on 2026-12-22: with f32 decode
+        // arithmetic the reconstruction error was 0.000977, past the
+        // advertised bound, because each f32 rounding in decode is up
+        // to half an ulp at the magnitude of the range (~0.0005 here),
+        // many 26-bit steps. The f64 intermediates must keep the error
+        // within `max_error` with no extra ulp budget.
+        let (min, span, bits, t) = (-4119.417f32, 10689.619f32, 26u32, 0.89538616f32);
+        let q = Quantizer::new(min, min + span, bits).unwrap();
+        let v = min + t * span;
+        let err = (q.decode(q.encode(v)) - v).abs();
+        assert!(err <= q.max_error(), "err={err} bound={}", q.max_error());
+
+        // Endpoints are exact even for ranges whose span is not
+        // representable in f32, at every width.
+        for (min, max) in [(-4119.417f32, 6570.202f32), (0.1, 0.3), (-1.0e6, 3.7e5)] {
+            for bits in [1, 8, 16, 24, 26, 32] {
+                let q = Quantizer::new(min, max, bits).unwrap();
+                let levels = ((1u64 << bits) - 1) as u32;
+                assert_eq!(q.encode(min), 0, "min={min} bits={bits}");
+                assert_eq!(q.encode(max), levels, "max={max} bits={bits}");
+                assert_eq!(q.decode(0), min, "min={min} bits={bits}");
+                assert_eq!(q.decode(levels), max, "max={max} bits={bits}");
+            }
+        }
+    }
+
+    #[test]
     fn quantizer_rejects_bad_config() {
         assert!(Quantizer::new(0.0, 1.0, 0).is_err());
         assert!(Quantizer::new(0.0, 1.0, 33).is_err());
@@ -384,10 +446,9 @@ mod proptests {
             let q = Quantizer::new(min, max, bits).unwrap();
             let v = min + t * span;
             let err = (q.decode(q.encode(v)) - v).abs();
-            // Budget: half a quantization step, plus one ulp of f32 at the
-            // magnitude of the output (the decode result is an f32).
-            let ulp = f32::EPSILON * min.abs().max(max.abs());
-            prop_assert!(err <= q.max_error() * 1.01 + ulp, "err={err} bound={}", q.max_error());
+            // `max_error` already includes the f32 output rounding, so
+            // the bound must hold exactly, with no extra ulp budget.
+            prop_assert!(err <= q.max_error(), "err={err} bound={}", q.max_error());
         }
 
         /// Encode matches the reference `round()` formula, including
@@ -405,8 +466,8 @@ mod proptests {
             let q = Quantizer::new(min, max, bits).unwrap();
             let v = min + t * span;
             let levels = ((1u64 << bits) - 1) as u32;
-            let scaled = (v.clamp(min, max) - min) as f64
-                * (levels as f64 / (max - min) as f64);
+            let scaled = (v.clamp(min, max) as f64 - min as f64)
+                * (levels as f64 / (max as f64 - min as f64));
             let reference = scaled.round() as u32;
             let got = q.encode(v);
             prop_assert!(
