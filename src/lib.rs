@@ -1,5 +1,8 @@
 //! rusnet — a game network protocol in Rust.
 //!
+//! For VioletOS Open apps, use [connection::Config::violet] for reliable
+//! messages over IPv4 UDP. See `docs/violet.md` for limits and measurements.
+//!
 //! Built chapter by chapter:
 //! 1. Reading and writing packets (byte-level cursor with typed errors)
 //! 2. Serialization strategies (bit-packer + pluggable serializers)

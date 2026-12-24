@@ -39,13 +39,29 @@ pub enum State {
 pub struct Config {
     keepalive: u64,
     timeout: u64,
+    violet: bool,
 }
 impl Config {
     pub fn new(keepalive: u64, timeout: u64) -> Result<Self, Error> {
         if keepalive == 0 || keepalive >= timeout {
             return Err(Error::Timing);
         }
-        Ok(Self { keepalive, timeout })
+        Ok(Self {
+            keepalive,
+            timeout,
+            violet: false,
+        })
+    }
+
+    /// Pace reliable messages for one VioletOS Open app session per socket.
+    /// Ticks have the same units as in [Self::new]. The peer needs no changes.
+    /// Block transfers, control packets and immediate replies are separate
+    /// traffic and must be scheduled by the caller.
+    pub fn violet(keepalive: u64, timeout: u64) -> Result<Self, Error> {
+        Ok(Self {
+            violet: true,
+            ..Self::new(keepalive, timeout)?
+        })
     }
     fn expired(self, now: u64, last: u64) -> bool {
         now.saturating_sub(last) >= self.timeout
@@ -128,6 +144,25 @@ impl Outbox {
         self.items.push_back(m.to_vec());
         Ok(())
     }
+    // Count the entire unretired prefix, including holes, so even a
+    // simultaneous retry of every outstanding packet fits the same burst.
+    fn violet_window(&self) -> usize {
+        // VioletOS runtime/open/{sockets,net}.rs: loopback queue depth,
+        // smaller Radio TX ring, framing and worst-case destination name.
+        const LOOPBACK_DEPTH: usize = 16;
+        const TX_BYTES: usize = 8192;
+        const OVERHEAD: usize = 9 + 255 + HEADER + RELIABLE_HEADER_LEN;
+        let mut bytes = 0;
+        self.items
+            .iter()
+            .take(LOOPBACK_DEPTH)
+            .take_while(|m| {
+                bytes += OVERHEAD + m.len();
+                bytes <= TX_BYTES
+            })
+            .count()
+    }
+
     fn retire(&mut self, ep: &ReliableEndpoint) {
         while self.sent.front().is_some_and(|s| !ep.outstanding(*s)) {
             self.sent.pop_front();
@@ -199,7 +234,13 @@ impl Connection {
     fn tick(&mut self, now: u64, cfg: Config) -> Result<Vec<Datagram>, Error> {
         let mut packets = Vec::new();
         self.receiver.evict_stale(now);
-        while let Some(m) = self.outbox.items.get(self.outbox.sent.len()) {
+        let window = if cfg.violet {
+            self.outbox.violet_window()
+        } else {
+            self.outbox.items.len()
+        };
+        while self.outbox.sent.len() < window {
+            let m = &self.outbox.items[self.outbox.sent.len()];
             if !self.reliable.within_ack_horizon() {
                 break;
             }
@@ -456,6 +497,34 @@ mod tests {
         let ack = s.receive(id, &proof, 3).unwrap().packets.remove(0);
         c.receive(&ack, 4).unwrap();
     }
+    #[test]
+    fn violet_window_reserves_space_for_retries() {
+        assert!(matches!(Config::violet(0, 30), Err(Error::Timing)));
+        let cfg = Config::violet(8, 40).unwrap();
+        let mut client = Client::new(cfg);
+        let mut server = Server::new(cfg, 1);
+        let id = ([127, 0, 0, 1], 1).into();
+        open(&mut client, &mut server, id);
+        for _ in 0..6 {
+            client.queue(&[0; 1173]).unwrap();
+        }
+        for _ in 0..20 {
+            client.queue(&[1]).unwrap();
+        }
+        let batch = client.tick(5).unwrap();
+        assert_eq!(batch.len(), 5);
+        for packet in &batch[1..] {
+            let ev = server.receive(id, packet, 5).unwrap();
+            client.receive(&ev.packets[0], 5).unwrap();
+        }
+        assert!(client.tick(6).unwrap().is_empty());
+        assert_eq!(client.tick(13).unwrap(), batch[..1]);
+        let ev = server.receive(id, &batch[0], 13).unwrap();
+        assert_eq!(ev.messages.len(), 5);
+        client.receive(&ev.packets[0], 13).unwrap();
+        assert_eq!(client.tick(14).unwrap().len(), 16);
+    }
+
     #[test]
     fn multiplex_blocks_and_close() {
         let cfg = Config::new(8, 40).unwrap();

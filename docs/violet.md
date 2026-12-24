@@ -1,0 +1,94 @@
+# rusnet on VioletOS
+
+The first target is a Rust Open app sending ordered game inputs to one peer
+over IPv4 UDP. Keep the game loop in charge of time, use one nonblocking
+socket per peer, and measure drops and memory before adding transport features.
+The existing wire format works with a desktop peer running the default config.
+
+## Try it
+
+```sh
+cargo run --example demo_ch6 -- --violet
+cargo test --test violet -- --nocapture
+cargo test session_rings -- --nocapture
+cargo bench --bench connection
+```
+
+The [example](../examples/demo_ch6.rs) runs both peers inside one process.
+It checks 1,000 sequence numbers over real loopback sockets. On an Apple
+silicon Mac it finished at tick 67 with a peak of 16 client datagrams per tick.
+The [queue test](../tests/violet.rs) runs without sockets or sleeps.
+
+For a client, start with `Client::new(Config::violet(100, 5_000)?)` if your
+ticks are milliseconds. Pass monotonic elapsed milliseconds to `connect`,
+`tick` and `receive`. Drain incoming datagrams until `WouldBlock`, send the
+replies in `Events::packets`, and send the output of `tick` once per update.
+Use the profile on each end that sends bursts. A peer using `Config::new`
+retains its original send window. Sessions transmit tokens and data in clear.
+Keep sensitive data off this transport.
+
+## Open app setup
+
+- Declare `caps: net` in the app manifest and obtain network consent.
+  Use `127.0.0.1:0` for same-app loopback. For a Wi-Fi client, bind
+  `0.0.0.0:0` and connect the UDP socket to the server. Phone Internet's
+  relay cannot carry UDP.
+- A receiving app needs `serve: apps` for loopback from other apps, or
+  `serve: lan` for unsolicited LAN traffic on a wildcard bind. Use a port
+  above 1023. Shield policy still applies.
+- Build with the Violet Open app tooling for packaging and RELRO sealing.
+  The demo cross-links as a static ELF for `aarch64-unknown-linux-musl`
+  and `armv7-unknown-linux-musleabihf`. This checks target compatibility.
+  The measurements here come from the Mac and a queue model. Handset and
+  Preview measurements are still outstanding.
+
+## Why the window depends on message size
+
+VioletOS [loopback](https://github.com/Immortal-Protocols/VioletOS/blob/439b7c33/runtime/open/sockets.rs)
+can queue 16 datagrams per socket. The smaller
+[Radio transmit ring](https://github.com/Immortal-Protocols/VioletOS/blob/439b7c33/runtime/open/net.rs)
+holds 8,192 bytes. A successful send can still lose a datagram when a queue
+fills. Each message consumes 27 bytes of rusnet headers plus its payload,
+9 bytes of Radio framing and up to 255 bytes reserved for a destination name.
+Five maximum-size messages fit. Small inputs can use all 16 positions.
+
+The profile counts the unretired prefix of the reliable queue, including
+selectively acknowledged entries behind a gap. This leaves room for simultaneous
+retries. It assumes one session and an initially empty queue. Immediate ACKs,
+heartbeats, block fragments and other sessions sharing a socket can still
+compete for space. Schedule bulk transfers separately.
+
+### Results for 1,000 messages
+
+Each cell gives **queue drops / data rounds**. A round drains one client
+burst and returns its ACKs immediately. Retries occur after eight ticks.
+The fixed policy feeds five new messages per tick. The other two start
+with all messages queued. Drops include repeated attempts.
+
+| Model and application payload | Default | Fixed five | Violet |
+| --- | ---: | ---: | ---: |
+| Loopback, 4 bytes | 279 / 264 | 0 / 200 | 0 / 63 |
+| Radio, 1,173 bytes with maximum name reservation | 1,488 / 784 | 0 / 200 | 0 / 200 |
+
+The same test also checks ordered delivery with 10% seeded forward loss,
+5% duplication and up to three ticks of delay. Queue drops and simulated
+network loss are counted separately.
+
+Sessions can have at most 33 sequence positions outstanding. Two 64-slot
+rings cover that span across wraparound. On the 64-bit host their combined
+storage fell from 229,376 to 5,120 bytes per endpoint. This excludes queued
+payloads, block state and allocator overhead. Standalone `ReliableEndpoint`
+keeps its larger capacity.
+
+The existing Criterion benchmarks compare the default configuration at
+`19830ee` with v0.9.0 on the same Mac. With 30 samples, one second of
+warmup and two seconds of measurement, the in-memory handshake went from
+8.87 µs to 0.62 µs. Delivery of 1,000 messages went from 228.51 µs to
+206.46 µs. Both benchmarks exclude socket I/O and network latency.
+
+## Next measurements
+
+Use the same 1,000-message workload in Preview and on both supported boards.
+Record p95 delivery latency, resend counts, peak resident memory and idle
+wakeups. Then test bidirectional traffic mixed with block transfers to decide
+how much of each socket's budget to reserve for replies.
