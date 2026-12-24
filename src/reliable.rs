@@ -109,14 +109,28 @@ pub struct Resends {
 impl ReliableEndpoint {
     /// Creates an endpoint. `resend_interval` is in the caller's ticks.
     pub fn new(resend_interval: u64, max_retries: u32) -> Self {
+        Self::with_rings::<MAX_UNACKED, MAX_PENDING>(resend_interval, max_retries)
+    }
+
+    // Sessions stop at the oldest unacked sequence + 32. Both directions
+    // therefore fit 33 consecutive positions, rounded up to divide 2^16.
+    pub(crate) fn session(resend_interval: u64) -> Self {
+        Self::with_rings::<64, 64>(resend_interval, u32::MAX)
+    }
+
+    fn with_rings<const SEND: usize, const RECEIVE: usize>(
+        resend_interval: u64,
+        max_retries: u32,
+    ) -> Self {
+        const { assert!(SEND.is_power_of_two() && RECEIVE.is_power_of_two()) }
         Self {
             send_seq: 0,
             recv_ack: 0,
             recv_bitfield: 0,
             received_any: false,
             next_deliver: 0,
-            pending: vec![None; MAX_PENDING].into_boxed_slice(),
-            unacked: (0..MAX_UNACKED)
+            pending: vec![None; RECEIVE].into_boxed_slice(),
+            unacked: (0..SEND)
                 .map(|_| None)
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
@@ -127,7 +141,7 @@ impl ReliableEndpoint {
     }
 
     pub(crate) fn outstanding(&self, seq: u16) -> bool {
-        matches!(&self.unacked[seq as usize % MAX_UNACKED], Some((s, _)) if *s == seq)
+        matches!(&self.unacked[seq as usize & (self.unacked.len() - 1)], Some((s, _)) if *s == seq)
     }
 
     /// Messages sent but not yet acknowledged.
@@ -163,15 +177,15 @@ impl ReliableEndpoint {
         if message.is_empty() {
             return Err(ReliableError::EmptyMessage);
         }
-        if self.unacked_live.len() >= MAX_UNACKED {
-            return Err(ReliableError::SendBufferFull(MAX_UNACKED));
+        if self.unacked_live.len() >= self.unacked.len() {
+            return Err(ReliableError::SendBufferFull(self.unacked.len()));
         }
         let seq = self.send_seq;
-        let slot = seq as usize % MAX_UNACKED;
+        let slot = seq as usize & (self.unacked.len() - 1);
         if self.unacked[slot].is_some() {
             // A live message a whole ring span behind would share this slot;
             // admitting another would make the two indistinguishable.
-            return Err(ReliableError::SendBufferFull(MAX_UNACKED));
+            return Err(ReliableError::SendBufferFull(self.unacked.len()));
         }
         self.send_seq = self.send_seq.wrapping_add(1);
         let packet = self.build_packet(seq, message);
@@ -211,10 +225,11 @@ impl ReliableEndpoint {
         // Process the peer's acknowledgement of OUR packets, but only if
         // the peer has actually received something from us.
         if flags & FLAG_ACK_VALID != 0 {
+            let mask = self.unacked.len() - 1;
             let ring = &mut self.unacked;
             self.unacked_live.retain(|seq| {
                 if is_acked(*seq, ack, bitfield) {
-                    ring[*seq as usize % MAX_UNACKED] = None;
+                    ring[*seq as usize & mask] = None;
                     false
                 } else {
                     true
@@ -238,7 +253,7 @@ impl ReliableEndpoint {
                 delivered.push(payload.to_vec());
                 self.next_deliver = self.next_deliver.wrapping_add(1);
                 loop {
-                    let slot = self.next_deliver as usize % MAX_PENDING;
+                    let slot = self.next_deliver as usize & (self.pending.len() - 1);
                     if self.pending[slot]
                         .as_ref()
                         .is_none_or(|(s, _)| *s != self.next_deliver)
@@ -251,11 +266,11 @@ impl ReliableEndpoint {
                     }
                 }
             } else if sequence_greater_than(seq, self.next_deliver)
-                && seq.wrapping_sub(self.next_deliver) < MAX_PENDING as u16
+                && seq.wrapping_sub(self.next_deliver) < self.pending.len() as u16
             {
                 // Distance below the ring capacity means no two buffered
                 // sequences can share a slot.
-                let slot = seq as usize % MAX_PENDING;
+                let slot = seq as usize & (self.pending.len() - 1);
                 if self.pending[slot].is_none() {
                     self.pending[slot] = Some((seq, payload.to_vec()));
                 }
@@ -304,11 +319,12 @@ impl ReliableEndpoint {
         let mut out = Resends::default();
         let mut to_resend: Vec<u16> = Vec::new();
         {
+            let mask = self.unacked.len() - 1;
             let ring = &mut self.unacked;
             let failed = &mut out.failed;
             // Live list is oldest-first, so resends leave in that order.
             self.unacked_live.retain(|seq| {
-                let slot = *seq as usize % MAX_UNACKED;
+                let slot = *seq as usize & mask;
                 let Some((_, msg)) = ring[slot].as_mut() else {
                     return false;
                 };
@@ -327,10 +343,9 @@ impl ReliableEndpoint {
             });
         }
         for seq in to_resend {
-            let slot = seq as usize % MAX_UNACKED;
+            let slot = seq as usize & (self.unacked.len() - 1);
             if let Some((_, msg)) = &self.unacked[slot] {
-                let payload = msg.payload.clone();
-                out.packets.push(self.build_packet(seq, &payload));
+                out.packets.push(self.build_packet(seq, &msg.payload));
             }
         }
         out
@@ -351,6 +366,42 @@ fn is_acked(seq: u16, ack: u16, bitfield: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn session_rings_cover_the_full_ack_window_across_wrap() {
+        let mut tx = ReliableEndpoint::session(1);
+        let mut rx = ReliableEndpoint::session(1);
+        let bytes = |ep: &ReliableEndpoint| {
+            std::mem::size_of_val(&*ep.pending) + std::mem::size_of_val(&*ep.unacked)
+        };
+        let full = ReliableEndpoint::new(1, 1);
+        println!(
+            "ring bytes: standalone {}, session {}",
+            bytes(&full),
+            bytes(&tx)
+        );
+        assert!(bytes(&tx) * 32 < bytes(&full));
+        tx.send_seq = u16::MAX - 15;
+        rx.next_deliver = tx.send_seq;
+        for _ in 0..4 {
+            let mut batch = Vec::new();
+            while tx.within_ack_horizon() {
+                batch.push(tx.send(&[batch.len() as u8], 0).unwrap());
+            }
+            assert_eq!(batch.len(), 33);
+            for packet in batch[1..].iter().rev() {
+                assert!(rx.on_packet(packet, 0).unwrap().is_empty());
+            }
+            tx.on_packet(&rx.make_ack(), 0).unwrap();
+            assert_eq!(tx.poll_resends(1).packets, batch[..1]);
+            assert_eq!(
+                rx.on_packet(&batch[0], 1).unwrap(),
+                (0..33).map(|i| vec![i]).collect::<Vec<_>>()
+            );
+            tx.on_packet(&rx.make_ack(), 1).unwrap();
+            assert_eq!(tx.unacked_count(), 0);
+        }
+    }
+
     use super::*;
 
     fn pump(

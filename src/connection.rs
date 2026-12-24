@@ -152,7 +152,7 @@ impl Connection {
             epoch,
             last_rx: now,
             last_tx: now,
-            reliable: ReliableEndpoint::new(cfg.keepalive, u32::MAX),
+            reliable: ReliableEndpoint::session(cfg.keepalive),
             blocks: BlockSender::new(MTU - HEADER, 8, cfg.keepalive, u32::MAX)?,
             receiver: BlockReceiver::new(8, cfg.timeout),
             outbox: Outbox::default(),

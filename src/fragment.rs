@@ -136,7 +136,7 @@ impl Reassembler {
     pub fn new(max_in_flight: usize, timeout: u64) -> Self {
         Self {
             in_flight: HashMap::new(),
-            completed: VecDeque::with_capacity(COMPLETED_CAP),
+            completed: VecDeque::new(),
             max_in_flight: max_in_flight.max(1),
             timeout,
         }

@@ -231,7 +231,7 @@ impl BlockReceiver {
     pub fn new(max_in_flight: usize, timeout: u64) -> Self {
         Self {
             reassembler: Reassembler::new(max_in_flight, timeout),
-            completed: std::collections::VecDeque::with_capacity(COMPLETED_ACK_CAP),
+            completed: std::collections::VecDeque::new(),
         }
     }
 
