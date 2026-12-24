@@ -130,9 +130,14 @@ impl<T: Serialize> Serialize for Option<T> {
 pub struct Quantizer {
     min: f32,
     max: f32,
-    bits: u32,
-    /// Largest raw value, `2^bits - 1`.
+    /// Largest raw value, `2^bits - 1` (so `bits` is recoverable from
+    /// it and needs no field of its own).
     levels: u32,
+    /// f32 decode step for the fast path in [`Quantizer::decode`], or
+    /// 0.0 when that path is not usable (bit width over 20, a span
+    /// whose step is not a normal f32, or no nearby f32 step that
+    /// reproduces `max` exactly at `levels`).
+    decode_step32: f32,
     /// `levels / (max - min)`, for encode.
     encode_scale: f64,
     /// `(max - min) / levels`, for decode.
@@ -154,20 +159,20 @@ impl Quantizer {
         // quantization grid off `[min, max]` (by up to 2^8 levels at
         // bits = 32) and breaks the error bound below.
         let span = max as f64 - min as f64;
+        let decode_step = span / levels as f64;
         Ok(Self {
             min,
             max,
-            bits,
             levels,
-            // f64 both ways: for bits > 20 the scaled value exceeds
-            // f32's 24-bit mantissa, and f32 decode arithmetic
-            // (`raw as f32`, the step, the product) each round by up to
-            // half an ulp at the magnitude of the *range* — at high bit
-            // widths that is many quantization steps, far past the
-            // half-step bound. The only f32 rounding left is the final
-            // cast of the decoded value, which `max_error` accounts for.
+            decode_step32: Self::fast_decode_step(min, max, bits, levels, span, decode_step),
+            // Encode in f64: for bits > 20 the scaled value exceeds
+            // f32's 24-bit mantissa, and f32 arithmetic each rounds by
+            // up to half an ulp at the magnitude of the *range* — at
+            // high bit widths that is many quantization steps, far past
+            // the half-step bound. Decode keeps an f64 path for those
+            // widths; see `fast_decode_step` for when f32 is safe.
             encode_scale: levels as f64 / span,
-            decode_step: span / levels as f64,
+            decode_step,
         })
     }
 
@@ -183,7 +188,44 @@ impl Quantizer {
 
     /// Bit width of the encoded values.
     pub fn bits(&self) -> u32 {
-        self.bits
+        32 - self.levels.leading_zeros()
+    }
+
+    /// Picks the f32 step for the fast decode path, or 0.0 to disable
+    /// it. f32 decode (`min + raw as f32 * step`) vectorizes where the
+    /// f64 path is scalar, but each f32 rounding is up to half an ulp
+    /// at the magnitude of the range: past ~20 bits that is a large
+    /// fraction of a step, so wider quantizers stay on f64. The step
+    /// must also be a normal f32 and the span must fit comfortably in
+    /// f32, or the product `raw * step` could overflow/underflow
+    /// where the f64 path is exact. Finally the step (within one ulp
+    /// of the exact step, searched here at construction) must
+    /// reproduce `max` exactly at `raw == levels`, so endpoints stay
+    /// exact and, by monotonicity, no decoded value leaves
+    /// `[min, max]`; ranges where no nearby step does that (about 2%
+    /// of random ranges) fall back to f64.
+    fn fast_decode_step(
+        min: f32,
+        max: f32,
+        bits: u32,
+        levels: u32,
+        span: f64,
+        decode_step: f64,
+    ) -> f32 {
+        if bits > 20 || span > f32::MAX as f64 * 0.5 {
+            return 0.0;
+        }
+        let base = decode_step as f32;
+        if !base.is_normal() {
+            return 0.0;
+        }
+        for offset in [0, 1, -1] {
+            let candidate = f32::from_bits(base.to_bits().wrapping_add(offset as u32));
+            if min + levels as f32 * candidate == max {
+                return candidate;
+            }
+        }
+        0.0
     }
 
     /// Worst-case reconstruction error for values inside `[min, max]`.
@@ -194,15 +236,28 @@ impl Quantizer {
     /// decoded value to `f32`. (The second term dominates once the step
     /// is finer than `f32` can represent near the endpoints — at high
     /// bit widths the decoded `f32`, not the quantization, is the
-    /// limit.) The f64 intermediates contribute a relative error under
-    /// 2^-50, covered by the small slack factor; the result is rounded
-    /// up to the next `f32` so the returned value never understates
-    /// the bound.
+    /// limit.) When the f32 fast decode path is active there is a
+    /// third term, computed from this quantizer's actual step: the
+    /// step's deviation from the exact step scaled by `levels`, plus
+    /// the rounding of the f32 product. It is at most about
+    /// `span * 2^-22` in the worst case (typically half that) —
+    /// a few percent of the half-step at 16 bits, up to about half
+    /// of it at 20 bits. The f64 intermediates contribute a relative
+    /// error under 2^-50, covered by the small slack factor; the
+    /// result is rounded up to the next `f32` so the returned value
+    /// never understates the bound.
     pub fn max_error(&self) -> f32 {
         let span = self.max as f64 - self.min as f64;
         let half_step = span / (2.0 * self.levels as f64);
         let output_rounding = 0.5 * f32::EPSILON as f64 * self.min.abs().max(self.max.abs()) as f64;
-        let bound = (half_step + output_rounding) * (1.0 + 1e-6);
+        let fast_path = if self.decode_step32 != 0.0 {
+            let step_deviation =
+                self.levels as f64 * (self.decode_step32 as f64 - self.decode_step).abs();
+            step_deviation + (span + step_deviation) * 2f64.powi(-24)
+        } else {
+            0.0
+        };
+        let bound = (half_step + output_rounding + fast_path) * (1.0 + 1e-6);
         let rounded = bound as f32;
         if (rounded as f64) < bound {
             f32::from_bits(rounded.to_bits() + 1)
@@ -235,8 +290,19 @@ impl Quantizer {
     }
 
     /// Decodes an integer produced by [`Quantizer::encode`].
+    ///
+    /// Values above `levels` clamp to `max`. At bit widths up to 20
+    /// (where the f32 roundings are a small, accounted fraction of a
+    /// step; see [`Quantizer::max_error`]) this takes an f32 fast
+    /// path when construction found an endpoint-exact f32 step, and
+    /// the exact f64 path otherwise.
+    #[inline]
     pub fn decode(&self, raw: u32) -> f32 {
-        (self.min as f64 + raw.min(self.levels) as f64 * self.decode_step) as f32
+        if self.decode_step32 != 0.0 {
+            self.min + raw.min(self.levels) as f32 * self.decode_step32
+        } else {
+            (self.min as f64 + raw.min(self.levels) as f64 * self.decode_step) as f32
+        }
     }
 }
 
@@ -375,6 +441,42 @@ mod tests {
                 assert_eq!(q.encode(max), levels, "max={max} bits={bits}");
                 assert_eq!(q.decode(0), min, "min={min} bits={bits}");
                 assert_eq!(q.decode(levels), max, "max={max} bits={bits}");
+            }
+        }
+    }
+
+    #[test]
+    fn quantizer_fast_decode_endpoints_and_fallbacks() {
+        // The f32 fast decode path (bits <= 20) must keep endpoints
+        // exact, stay inside [min, max], and stay within max_error,
+        // including ranges where it must fall back to f64: a span too
+        // large for f32 products, and a subnormal span whose step is
+        // not a normal f32.
+        for (min, max) in [
+            (-2048.0f32, 2048.0f32),
+            (-0.001, 0.002),
+            (0.1, 0.3),
+            (-4119.417, 6570.202),
+            (-3.0e38, 3.0e38),
+            (0.0, 1.0e-42),
+            (1000.0, 1001.0),
+        ] {
+            for bits in [1, 8, 12, 16, 20, 21] {
+                let q = Quantizer::new(min, max, bits).unwrap();
+                let levels = ((1u64 << bits) - 1) as u32;
+                assert_eq!(q.decode(0), min, "min={min} max={max} bits={bits}");
+                assert_eq!(q.decode(levels), max, "min={min} max={max} bits={bits}");
+                assert_eq!(q.decode(u32::MAX), max, "min={min} max={max} bits={bits}");
+                for i in 0..=64u32 {
+                    let raw = (levels as u64 * i as u64 / 64) as u32;
+                    let v = q.decode(raw);
+                    assert!(
+                        (min..=max).contains(&v),
+                        "decode({raw})={v} outside [{min}, {max}] bits={bits}"
+                    );
+                    let err = (q.decode(q.encode(v)) - v).abs();
+                    assert!(err <= q.max_error(), "err={err} bound={}", q.max_error());
+                }
             }
         }
     }
