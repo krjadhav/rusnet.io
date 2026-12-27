@@ -74,6 +74,18 @@ The same test also checks ordered delivery with 10% seeded forward loss,
 5% duplication and up to three ticks of delay. Queue drops and simulated
 network loss are counted separately.
 
+Correlated loss is harsher than iid loss for a fixed-rate sender. A second
+test drops every forward datagram for K consecutive ticks once half the
+messages are delivered (a handoff/interference burst; retries fire every
+eight ticks). The Violet profile still has **zero queue drops** at
+K = 8, 16 and 32 in both models, finishes in exactly K extra rounds
+(63 → 71/79/95 loopback, 200 → 208/216/232 Radio), and resends each
+burst-dropped datagram exactly once. Fixed five-per-tick feeding, which is
+drop-free without loss, breaks under the same burst (1/126/126 queue drops
+loopback, 690 Radio at every K) because it keeps adding new messages while
+retries pile up behind the gap. Counting the whole unretired prefix is
+what reserves room for the simultaneous retry burst.
+
 Sessions can have at most 33 sequence positions outstanding. Two 64-slot
 rings cover that span across wraparound. On the 64-bit host their combined
 storage fell from 229,376 to 5,120 bytes per endpoint. This excludes queued
