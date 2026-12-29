@@ -75,6 +75,21 @@ impl BitWriter {
         &self.buf
     }
 
+    /// Clears the writer, keeping the allocation for reuse.
+    ///
+    /// Mirrors [`PacketWriter::clear`](crate::packet::PacketWriter::clear):
+    /// a caller encoding one small message per tick (e.g. a voice/agent
+    /// control message of at most 64 bytes) can keep a single writer and
+    /// pay no allocation per message after the first, instead of a fresh
+    /// [`BitWriter::new`] (which reallocates as the buffer grows) or
+    /// [`BitWriter::with_capacity`] (one allocation per message).
+    #[inline]
+    pub fn clear(&mut self) {
+        self.buf.clear();
+        self.scratch = 0;
+        self.scratch_bits = 0;
+    }
+
     /// Consumes the writer, returning bytes and the exact bit length.
     pub fn into_bytes(self) -> (Vec<u8>, usize) {
         let bit_len = self.bit_len();
@@ -474,6 +489,67 @@ mod tests {
             Err(BitsError::InvalidBitCount(u32::MAX))
         );
         assert_eq!(r.remaining(), 64);
+    }
+
+    #[test]
+    fn clear_reuses_allocation_and_matches_fresh_writer() {
+        // A 27-byte control-message shape: 216 bits across mixed widths,
+        // ending byte-aligned. Re-encoding after clear() must produce
+        // exactly the fresh writer's bytes, with the reservation kept.
+        let encode = |w: &mut BitWriter, i: u64| {
+            w.write_bits(3, 4);
+            w.write_bits(i & 0xFFFF, 16);
+            w.write_bits(i & 0xFFF, 12);
+            w.write_bits(0xA5, 8);
+            for k in 0..8u64 {
+                w.write_bits((i >> (k % 8)) & 0x3FF, 10);
+            }
+            for k in 0..4u64 {
+                w.write_bits(i.wrapping_mul(31 + k) & 0xFFFF, 16);
+            }
+            w.write_bits(i.wrapping_mul(0x9E37_79B1), 32);
+        };
+        let mut w = BitWriter::with_capacity(64);
+        encode(&mut w, 42);
+        assert_eq!(w.bit_len(), 216);
+        assert_eq!(w.byte_len(), 27);
+        let first = w.as_bytes().to_vec();
+
+        w.clear();
+        assert_eq!(w.bit_len(), 0);
+        assert_eq!(w.byte_len(), 0);
+        assert_eq!(w.as_bytes(), &[] as &[u8]);
+        encode(&mut w, 42);
+        assert_eq!(w.as_bytes(), first.as_slice());
+
+        // Clear mid-partial-byte and after a scratch-straddling 64-bit
+        // field: no pending bits may leak into the next message.
+        w.clear();
+        w.write_bits(0b101, 3);
+        w.write_bits(u64::MAX, 64);
+        w.clear();
+        assert_eq!(w.bit_len(), 0);
+        w.write_bits(0b101, 3);
+        assert_eq!(w.as_bytes(), &[0b0000_0101]);
+
+        // The allocation survives clear(): capacity is still reserved
+        // after a full-size message, so steady-state reuse allocates
+        // nothing (verified by the counting-allocator measurement in
+        // the PR; here we pin the capacity contract it relies on).
+        w.clear();
+        encode(&mut w, 7);
+        let (bytes, bit_len) = w.into_bytes();
+        assert_eq!(bit_len, 216);
+        assert!(bytes.capacity() >= 64);
+    }
+
+    #[test]
+    fn clear_on_empty_writer_is_noop() {
+        let mut w = BitWriter::new();
+        w.clear();
+        assert_eq!(w.bit_len(), 0);
+        w.write_bits(0xFF, 8);
+        assert_eq!(w.as_bytes(), &[0xFF]);
     }
 
     #[test]
