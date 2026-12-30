@@ -242,5 +242,74 @@ fn bench_serialize(c: &mut Criterion) {
     let _ = Serialize::write(&0u8, &mut PacketWriter::new());
 }
 
-criterion_group!(benches, bench_serialize);
+// --- small control message (Violet voice/agent shape) ---
+//
+// One 27-byte bit-packed message per tick: kind4 seq16 tick12 flags8,
+// 8x10b levels, 4x16b params, crc32 = 216 bits. At this size the
+// allocation strategy, not the packing, dominates encode cost, so the
+// group compares a fresh writer, a fresh reserved writer, and a reused
+// writer (clear() between messages) against the allocation-free decode.
+
+fn encode_control(w: &mut BitWriter, i: u64) {
+    w.write_bits(3, 4);
+    w.write_bits(i & 0xFFFF, 16);
+    w.write_bits(i & 0xFFF, 12);
+    w.write_bits(0xA5, 8);
+    for k in 0..8u64 {
+        w.write_bits((i >> (k % 8)) & 0x3FF, 10);
+    }
+    for k in 0..4u64 {
+        w.write_bits(i.wrapping_mul(31 + k) & 0xFFFF, 16);
+    }
+    w.write_bits(i.wrapping_mul(0x9E37_79B1), 32);
+}
+
+fn decode_control(bytes: &[u8], bit_len: usize) -> u64 {
+    let mut r = BitReader::new(bytes, bit_len).unwrap();
+    let mut acc = r.read_bits(4).unwrap() ^ r.read_bits(16).unwrap();
+    acc ^= r.read_bits(12).unwrap() ^ r.read_bits(8).unwrap();
+    for _ in 0..8 {
+        acc ^= r.read_bits(10).unwrap();
+    }
+    for _ in 0..4 {
+        acc ^= r.read_bits(16).unwrap();
+    }
+    acc ^ r.read_bits(32).unwrap()
+}
+
+fn bench_small_control(c: &mut Criterion) {
+    let mut group = c.benchmark_group("serialize/small_control_27b");
+    group.bench_function("encode_fresh_new", |b| {
+        b.iter(|| {
+            let mut w = BitWriter::new();
+            encode_control(&mut w, black_box(42));
+            black_box(w.as_bytes().len())
+        })
+    });
+    group.bench_function("encode_fresh_cap64", |b| {
+        b.iter(|| {
+            let mut w = BitWriter::with_capacity(64);
+            encode_control(&mut w, black_box(42));
+            black_box(w.as_bytes().len())
+        })
+    });
+    let mut reused = BitWriter::with_capacity(64);
+    group.bench_function("encode_reused_clear", |b| {
+        b.iter(|| {
+            reused.clear();
+            encode_control(&mut reused, black_box(42));
+            black_box(reused.as_bytes().len())
+        })
+    });
+    let mut w = BitWriter::new();
+    encode_control(&mut w, 42);
+    let (bytes, bit_len) = w.into_bytes();
+    assert_eq!(bytes.len(), 27);
+    group.bench_function("decode", |b| {
+        b.iter(|| decode_control(black_box(&bytes), black_box(bit_len)))
+    });
+    group.finish();
+}
+
+criterion_group!(benches, bench_serialize, bench_small_control);
 criterion_main!(benches);
