@@ -27,6 +27,12 @@ const DATA: u8 = 0x15;
 const HEADER: usize = 17;
 const MTU: usize = 1200;
 const QUEUE_LIMIT: usize = 4096;
+/// Violet queue bound: one ack window (ack sequence + 32-bit bitfield).
+/// Pacing already bounds in-flight messages; without this the outbox
+/// alone could retain QUEUE_LIMIT maximum-size payloads (~4.8 MB),
+/// dwarfing the 5,120-byte session rings. Apps refill on Error::Full
+/// as acknowledgements retire the prefix.
+const VIOLET_QUEUE_LIMIT: usize = 33;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -55,6 +61,10 @@ impl Config {
 
     /// Pace reliable messages for one VioletOS Open app session per socket.
     /// Ticks have the same units as in [Self::new]. The peer needs no changes.
+    /// The outgoing queue holds at most 33 messages (one ack window);
+    /// `queue` returns [Error::Full] beyond that, so refill as
+    /// acknowledgements retire messages instead of queueing a whole
+    /// transfer up front.
     /// Block transfers, control packets and immediate replies are separate
     /// traffic and must be scheduled by the caller.
     pub fn violet(keepalive: u64, timeout: u64) -> Result<Self, Error> {
@@ -128,17 +138,38 @@ fn parse(p: &[u8]) -> Result<(u8, Epoch, &[u8]), Error> {
     Ok((*kind, epoch, body))
 }
 
-#[derive(Default)]
 struct Outbox {
     items: VecDeque<Vec<u8>>,
     sent: VecDeque<u16>,
+    limit: usize,
+}
+impl Default for Outbox {
+    fn default() -> Self {
+        Self::with_limit(QUEUE_LIMIT)
+    }
+}
+impl Outbox {
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            items: VecDeque::new(),
+            sent: VecDeque::new(),
+            limit,
+        }
+    }
+    fn for_config(cfg: Config) -> Self {
+        Self::with_limit(if cfg.violet {
+            VIOLET_QUEUE_LIMIT
+        } else {
+            QUEUE_LIMIT
+        })
+    }
 }
 impl Outbox {
     fn push(&mut self, m: &[u8]) -> Result<(), Error> {
         if m.is_empty() || m.len() > MTU - HEADER - RELIABLE_HEADER_LEN {
             return Err(Error::Size);
         }
-        if self.items.len() >= QUEUE_LIMIT {
+        if self.items.len() >= self.limit {
             return Err(Error::Full);
         }
         self.items.push_back(m.to_vec());
@@ -190,7 +221,7 @@ impl Connection {
             reliable: ReliableEndpoint::session(cfg.keepalive),
             blocks: BlockSender::new(MTU - HEADER, 8, cfg.keepalive, u32::MAX)?,
             receiver: BlockReceiver::new(8, cfg.timeout),
-            outbox: Outbox::default(),
+            outbox: Outbox::for_config(cfg),
         })
     }
     pub fn queue(&mut self, m: &[u8]) -> Result<(), Error> {
@@ -292,7 +323,7 @@ impl Client {
             started: 0,
             last_try: None,
             session: None,
-            queued: Outbox::default(),
+            queued: Outbox::for_config(cfg),
         }
     }
     pub fn state(&self) -> State {
@@ -322,7 +353,7 @@ impl Client {
     }
     pub fn disconnect(&mut self) -> Vec<Datagram> {
         self.state = State::Disconnected;
-        self.queued = Outbox::default();
+        self.queued = Outbox::for_config(self.cfg);
         self.session.take().map_or_else(Vec::new, |c| c.burst())
     }
     pub fn tick(&mut self, now: u64) -> Result<Vec<Datagram>, Error> {
@@ -523,6 +554,59 @@ mod tests {
         assert_eq!(ev.messages.len(), 5);
         client.receive(&ev.packets[0], 13).unwrap();
         assert_eq!(client.tick(14).unwrap().len(), 16);
+    }
+
+    #[test]
+    fn violet_queue_is_bounded_by_one_ack_window() {
+        // Exact structural bound, uniform payload size s: queued payload
+        // <= 33s, unacked duplicate <= window(s)*s, receive pending
+        // <= 32s (session peer), plus 5,120 ring bytes on 64-bit hosts.
+        // At s = 1,173 (maximum): 38,709 + 5,865 + 37,536 + 5,120
+        // = 87,230 bytes, vs 4,853,129 with the default 4,096 queue.
+        let cfg = Config::violet(8, 100).unwrap();
+        let mut client = Client::new(cfg);
+        for _ in 0..33 {
+            client.queue(&[0; 1173]).unwrap();
+        }
+        assert!(matches!(client.queue(&[0; 1173]), Err(Error::Full)));
+        assert_eq!(
+            client.queued.items.iter().map(Vec::len).sum::<usize>(),
+            33 * 1173
+        );
+        // Default profile keeps the large queue.
+        let mut plain = Client::new(Config::new(8, 100).unwrap());
+        for _ in 0..100 {
+            plain.queue(&[0; 1173]).unwrap();
+        }
+
+        // Under a gap (first datagram lost, rest selectively acked)
+        // nothing retires, so the queue stays full and no new message
+        // is admitted or sent until the gap fills.
+        let mut server = Server::new(cfg, 1);
+        let id = ([127, 0, 0, 1], 1).into();
+        open(&mut client, &mut server, id);
+        let batch = client.tick(5).unwrap();
+        assert_eq!(batch.len(), 5); // Radio window at maximum size
+        for packet in &batch[1..] {
+            let ev = server.receive(id, packet, 5).unwrap();
+            client.receive(&ev.packets[0], 5).unwrap();
+        }
+        let session = client.session.as_ref().unwrap();
+        assert_eq!(session.outbox.items.len(), 33);
+        assert_eq!(session.outbox.sent.len(), 5);
+        assert_eq!(session.reliable.unacked_count(), 1);
+        assert!(matches!(client.queue(&[0; 1173]), Err(Error::Full)));
+        assert!(client.tick(6).unwrap().is_empty());
+
+        // Filling the gap retires the prefix and admits exactly that
+        // many refills.
+        let ev = server.receive(id, &batch[0], 7).unwrap();
+        assert_eq!(ev.messages.len(), 5);
+        client.receive(&ev.packets[0], 7).unwrap();
+        for _ in 0..5 {
+            client.queue(&[0; 1173]).unwrap();
+        }
+        assert!(matches!(client.queue(&[0; 1173]), Err(Error::Full)));
     }
 
     #[test]

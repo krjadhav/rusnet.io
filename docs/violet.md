@@ -88,9 +88,20 @@ what reserves room for the simultaneous retry burst.
 
 Sessions can have at most 33 sequence positions outstanding. Two 64-slot
 rings cover that span across wraparound. On the 64-bit host their combined
-storage fell from 229,376 to 5,120 bytes per endpoint. This excludes queued
-payloads, block state and allocator overhead. Standalone `ReliableEndpoint`
-keeps its larger capacity.
+storage fell from 229,376 to 5,120 bytes per endpoint. Standalone
+`ReliableEndpoint` keeps its larger capacity.
+
+Queued payloads are bounded too: the Violet profile's outgoing queue holds
+at most 33 messages (one ack window) and `queue` returns `Error::Full`
+beyond that, so refill as acknowledgements retire messages rather than
+queueing a whole transfer up front. For uniform payload size `s`, retained
+reliable-queue payload per endpoint is at most `33s` queued, plus a
+duplicate of each in-flight message (`min(16, floor(8192 / (291 + s)))`
+messages), plus `32s` buffered behind a receive gap from a session peer.
+At the maximum `s = 1,173` that is 38,709 + 5,865 + 37,536 payload bytes,
+87,230 bytes including the rings — versus 4,853,129 bytes when the queue
+alone could hold 4,096 maximum-size messages. This excludes block state,
+allocator and container capacity overhead, and transient packet buffers.
 
 The existing Criterion benchmarks compare the default configuration at
 `19830ee` with v0.9.0 on the same Mac. With 30 samples, one second of

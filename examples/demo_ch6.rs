@@ -19,16 +19,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     client.connect(0);
     let mut delivered = 0u32;
     let mut peak = 0;
-    if violet {
-        for i in 0..1000u32 {
-            client.queue(&i.to_le_bytes())?;
-        }
-    } else {
+    let mut queued = 0u32;
+    if !violet {
         client.queue(b"hello over UDP")?;
     }
     // One extra byte keeps oversized datagrams invalid after truncation.
     let mut buf = [0; 1201];
     for tick in 0..500 {
+        // Violet queue holds one ack window; refill as messages retire.
+        while violet && queued < 1000 && client.queue(&queued.to_le_bytes()).is_ok() {
+            queued += 1;
+        }
         let packets = client.tick(tick)?;
         peak = peak.max(packets.len());
         for p in packets {

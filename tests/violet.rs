@@ -1,7 +1,7 @@
 //! One drained queue per tick. Model loopback and Radio independently.
 use rusnet::{
     chaos::{ChaosChannel, ChaosConfig},
-    connection::{Client, Config, Server, State},
+    connection::{Client, Config, Error, Server, State},
 };
 
 #[derive(Debug, Default)]
@@ -46,8 +46,12 @@ fn transfer_burst(cfg: Config, size: usize, fixed: bool, chaos: ChaosConfig, bur
             while queued < limit {
                 let mut msg = vec![0; size];
                 msg[..4].copy_from_slice(&queued.to_le_bytes());
-                client.queue(&msg).unwrap();
-                queued += 1;
+                match client.queue(&msg) {
+                    Ok(()) => queued += 1,
+                    // Violet queue holds one ack window; refill next tick.
+                    Err(Error::Full) => break,
+                    Err(e) => panic!("queue: {e}"),
+                }
             }
         }
         let mut bytes = 0;

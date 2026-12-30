@@ -402,6 +402,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn session_payload_retention_is_exactly_ack_window_sized() {
+        // Worst case for one session endpoint at uniform payload size
+        // s: 33 unacked payloads retained for retransmission, and at
+        // the peer 32 pending payloads buffered behind a one-message
+        // gap. Ring slot storage is fixed regardless of s.
+        let mut tx = ReliableEndpoint::session(8);
+        let mut rx = ReliableEndpoint::session(8);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            std::mem::size_of_val(&*tx.pending) + std::mem::size_of_val(&*tx.unacked),
+            5_120
+        );
+        let mut batch = Vec::new();
+        while tx.within_ack_horizon() {
+            batch.push(tx.send(&[0; 1173], 0).unwrap());
+        }
+        assert_eq!(batch.len(), 33);
+        assert_eq!(tx.unacked_count(), 33);
+        assert_eq!(
+            tx.unacked
+                .iter()
+                .flatten()
+                .map(|(_, m)| m.payload.len())
+                .sum::<usize>(),
+            33 * 1173
+        );
+        for packet in batch[1..].iter().rev() {
+            assert!(rx.on_packet(packet, 0).unwrap().is_empty());
+        }
+        assert_eq!(
+            rx.pending
+                .iter()
+                .flatten()
+                .map(|(_, m)| m.len())
+                .sum::<usize>(),
+            32 * 1173
+        );
+        tx.on_packet(&rx.make_ack(), 0).unwrap();
+        assert_eq!(tx.unacked_count(), 1);
+    }
+
     use super::*;
 
     fn pump(
