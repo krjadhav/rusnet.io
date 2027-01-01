@@ -2,7 +2,14 @@
 //! use a connected UDP socket (or filter the source address) on the client.
 //! The challenge proves return reachability. Session tokens travel in clear.
 //! Ordered delivery is scoped to an epoch. A reconnect replays unconfirmed
-//! messages; applications needing cross-epoch deduplication should carry IDs.
+//! messages in both directions; applications needing cross-epoch
+//! deduplication should carry IDs. A client that restarts or loses its BYE
+//! may reconnect from the same address before the server's session expires:
+//! the new epoch is challenged as usual and replaces the old session only
+//! once the proof returns, so an unproven request cannot kill a live
+//! session. Reliable/block state is rebuilt per epoch; only the unretired
+//! reliable outboxes carry over. If the server session has already expired
+//! (or the address changed), the server's unconfirmed messages are gone.
 use crate::{
     block::{
         BlockError, BlockEvent, BlockReceiver, BlockSender, MSG_BLOCK_ACK, MSG_BLOCK_FRAGMENT,
@@ -462,12 +469,30 @@ impl Server {
                     }
                     _ => {}
                 }
+                return Ok(ev);
             }
-            return Ok(ev);
+            // A new epoch from the same address is a reconnect (client
+            // restart, lost BYE, handoff back to the same socket). Let it
+            // run the normal challenge below; the live session stays until
+            // the proof returns. Anything else from a stale epoch is
+            // ignored, as before.
+            if kind != REQUEST && kind != PROOF {
+                return Ok(ev);
+            }
         }
         if kind == REQUEST {
-            if self.pending.len() + self.sessions.len() >= self.cap
+            // A reconnecting address already occupies a slot; its pending
+            // challenge must not be rejected by the cap it already counts
+            // against (cap 1 is the Violet single-session profile).
+            let occupied = self.sessions.len()
+                + self
+                    .pending
+                    .keys()
+                    .filter(|k| !self.sessions.contains_key(*k))
+                    .count();
+            if occupied >= self.cap
                 && !self.pending.contains_key(&id)
+                && !self.sessions.contains_key(&id)
             {
                 return Ok(ev);
             }
@@ -496,8 +521,15 @@ impl Server {
                 .get(&id)
                 .is_some_and(|(e, t)| *e == epoch && !self.cfg.expired(now, *t))
         {
-            self.sessions
-                .insert(id, Connection::new(epoch, now, self.cfg)?);
+            let mut conn = Connection::new(epoch, now, self.cfg)?;
+            if let Some(old) = self.sessions.remove(&id) {
+                // Same-address reconnect: replay the server's unretired
+                // messages in the new epoch, mirroring what the client
+                // does with its outbox after a timeout.
+                conn.outbox = old.outbox;
+                conn.outbox.sent.clear();
+            }
+            self.sessions.insert(id, conn);
             self.pending.remove(&id);
             ev.packets.push(epoch.frame(HEARTBEAT, &[]));
         }
@@ -607,6 +639,76 @@ mod tests {
             client.queue(&[0; 1173]).unwrap();
         }
         assert!(matches!(client.queue(&[0; 1173]), Err(Error::Full)));
+    }
+
+    #[test]
+    fn same_address_reconnect_replaces_session_and_replays_server_outbox() {
+        // Violet profile, cap 1: a client that restarts (or whose BYE was
+        // lost in a handoff) reconnects from the same address while the
+        // server session is still live. Before this, the server ignored
+        // the new-epoch REQUEST until its session expired (a full timeout
+        // of retries) and then dropped its unconfirmed outbox.
+        let cfg = Config::violet(100, 5_000).unwrap();
+        let mut client = Client::new(cfg);
+        let mut server = Server::new(cfg, 1);
+        let id = ([127, 0, 0, 1], 1).into();
+        open(&mut client, &mut server, id);
+        server.connection(id).unwrap().queue(b"server-msg").unwrap();
+        assert_eq!(server.tick(5).unwrap().len(), 1); // sent, then lost
+        drop(client); // restart: client-side queued state is gone
+
+        let mut client = Client::new(cfg);
+        client.connect(100);
+        let request = client.tick(100).unwrap().remove(0);
+        let challenge = server.receive(id, &request, 100).unwrap().packets;
+        assert_eq!(challenge.len(), 1);
+        assert_eq!(challenge[0].len(), HEADER);
+        let proof = client
+            .receive(&challenge[0], 100)
+            .unwrap()
+            .packets
+            .remove(0);
+        let ack = server.receive(id, &proof, 100).unwrap().packets.remove(0);
+        client.receive(&ack, 100).unwrap();
+        // Connected immediately (one round trip), not at the 5,000 timeout.
+        assert_eq!(client.state(), State::Connected);
+        assert_eq!(server.state(id), State::Connected);
+        // The server's unconfirmed message replays in the new epoch.
+        let replay = server.tick(101).unwrap();
+        assert_eq!(replay.len(), 1);
+        let ev = client.receive(&replay[0].1, 101).unwrap();
+        assert_eq!(ev.messages, [b"server-msg".to_vec()]);
+        // And the new epoch carries fresh traffic both ways.
+        client.queue(b"client-msg").unwrap();
+        let batch = client.tick(102).unwrap();
+        let ev = server.receive(id, &batch[0], 102).unwrap();
+        assert_eq!(ev.messages, [b"client-msg".to_vec()]);
+    }
+
+    #[test]
+    fn unproven_reconnect_request_keeps_live_session() {
+        // A spoofed REQUEST (or a proof with the wrong token) from the
+        // session's address must not displace the live session: only a
+        // proof echoing the challenge token does.
+        let cfg = Config::violet(100, 5_000).unwrap();
+        let mut client = Client::new(cfg);
+        let mut server = Server::new(cfg, 1);
+        let id = ([127, 0, 0, 1], 1).into();
+        open(&mut client, &mut server, id);
+        let request = Epoch { nonce: 9, token: 0 }.frame(REQUEST, &[]);
+        let challenge = server.receive(id, &request, 10).unwrap().packets;
+        assert_eq!(challenge.len(), 1);
+        let wrong = Epoch { nonce: 9, token: 1 }.frame(PROOF, &[]);
+        assert!(server.receive(id, &wrong, 11).unwrap().packets.is_empty());
+        assert_eq!(server.state(id), State::Connected);
+        // Old-epoch traffic still flows.
+        client.queue(b"still-here").unwrap();
+        let batch = client.tick(12).unwrap();
+        let ev = server.receive(id, &batch[0], 12).unwrap();
+        assert_eq!(ev.messages, [b"still-here".to_vec()]);
+        // A stale-epoch DATA packet is still ignored, not delivered.
+        let stale = Epoch { nonce: 9, token: 1 }.frame(DATA, &[MSG_RELIABLE]);
+        assert!(server.receive(id, &stale, 13).unwrap().messages.is_empty());
     }
 
     #[test]
