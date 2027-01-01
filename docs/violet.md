@@ -109,6 +109,28 @@ warmup and two seconds of measurement, the in-memory handshake went from
 8.87 µs to 0.62 µs. Delivery of 1,000 messages went from 228.51 µs to
 206.46 µs. Both benchmarks exclude socket I/O and network latency.
 
+## Reconnect cost
+
+A fresh handshake is four 17-byte datagrams (68 bytes, two round trips);
+there is no shorter resume token. What carries over an epoch change is
+only the unretired reliable outbox: the client preserves its own across a
+timeout, and a client that restarts or loses its BYE can now reconnect
+from the same address while the server session is still live — the new
+epoch is challenged as usual, replaces the old session only when the
+proof returns (an unproven request cannot kill a live session), and the
+server replays its unconfirmed messages in the new epoch. In a tick model
+with `Config::violet(100, 5_000)` and cap 1, that reconnect previously
+waited for the server session to expire: connected at tick 5,000 after
+starting at 100, 50 REQUEST retries, 102 datagrams / 2,714 bytes, and the
+server's unconfirmed message was lost. It now connects in the same tick
+the proof returns, for the same 68 handshake bytes plus the replay, and
+the message is delivered. Reliable and block state are rebuilt per epoch,
+so applications still need IDs for cross-epoch deduplication. If the
+address itself changes (new NAT mapping after a Wi-Fi/cellular handoff)
+or the server session already expired, the server's unconfirmed messages
+are not replayed; with cap 1 the new address also waits for the old
+session to expire. Handset measurements are still outstanding, as above.
+
 ## Next measurements
 
 Use the same 1,000-message workload in Preview and on both supported boards.
