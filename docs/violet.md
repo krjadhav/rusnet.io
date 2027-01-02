@@ -89,7 +89,21 @@ what reserves room for the simultaneous retry burst.
 Sessions can have at most 33 sequence positions outstanding. Two 64-slot
 rings cover that span across wraparound. On the 64-bit host their combined
 storage fell from 229,376 to 5,120 bytes per endpoint. Standalone
-`ReliableEndpoint` keeps its larger capacity.
+`ReliableEndpoint` keeps its larger capacity. The rings now also allocate
+lazily — the send ring (3,072 bytes) on the first reliable send, the
+receive ring (2,048 bytes) on the first message buffered behind a gap —
+so construction, the handshake, ack-only traffic and in-order delivery
+allocate no ring storage. A counting-allocator probe on a small x86-64 VM
+(3 × 2,000 handshakes, exact counts) measured a fresh Violet handshake
+including `Client`/`Server` construction at 14 allocations / 12,508 bytes
+before, of which the two endpoints' rings were 10,240 bytes (82%); after,
+10 allocations / 2,300 bytes, with the same 68 wire bytes (the endpoint
+struct grows 8 bytes to remember the unallocated capacities, which also
+enlarges the server's session hash table slightly). The remaining bytes
+are the four datagrams and their outer vectors plus the server's
+pending/session hash tables. A session that never sends reliable traffic
+never allocates the send ring, and one that only receives in order never
+allocates the receive ring; capacities are unchanged once allocated.
 
 Queued payloads are bounded too: the Violet profile's outgoing queue holds
 at most 33 messages (one ack window) and `queue` returns `Error::Full`

@@ -82,13 +82,24 @@ type UnackedRing = Box<[Option<(u16, SentMessage)>]>;
 /// instead of a hash probe. `unacked_live` lists occupied send slots in
 /// send order (oldest first), which keeps ack sweeps proportional to the
 /// number of outstanding messages rather than the ring size.
+///
+/// The rings allocate lazily: the send ring on the first `send`, the
+/// receive ring on the first out-of-order message that must be buffered
+/// behind a gap. Construction, ack-only traffic and in-order delivery
+/// allocate no ring storage, so a session that only handshakes (or only
+/// receives in order) never pays for tables it does not use. Capacities
+/// are unchanged once allocated.
 #[derive(Debug)]
 pub struct ReliableEndpoint {
     send_seq: u16,
     recv_ack: u16,
-    recv_bitfield: u32,
-    received_any: bool,
     next_deliver: u16,
+    // u16: capacities are at most MAX_UNACKED (4,096), so remembering
+    // them while the rings are unallocated costs 4 bytes, not 16.
+    send_capacity: u16,
+    recv_capacity: u16,
+    received_any: bool,
+    recv_bitfield: u32,
     pending: PendingRing,
     unacked: UnackedRing,
     unacked_live: Vec<u16>,
@@ -122,26 +133,51 @@ impl ReliableEndpoint {
         resend_interval: u64,
         max_retries: u32,
     ) -> Self {
-        const { assert!(SEND.is_power_of_two() && RECEIVE.is_power_of_two()) }
+        const {
+            assert!(SEND.is_power_of_two() && RECEIVE.is_power_of_two());
+            assert!(SEND <= u16::MAX as usize && RECEIVE <= u16::MAX as usize);
+        }
         Self {
             send_seq: 0,
             recv_ack: 0,
             recv_bitfield: 0,
             received_any: false,
             next_deliver: 0,
-            pending: vec![None; RECEIVE].into_boxed_slice(),
-            unacked: (0..SEND)
-                .map(|_| None)
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+            pending: Vec::new().into_boxed_slice(),
+            unacked: Vec::new().into_boxed_slice(),
+            send_capacity: SEND as u16,
+            recv_capacity: RECEIVE as u16,
             unacked_live: Vec::new(),
             resend_interval: resend_interval.max(1),
             max_retries,
         }
     }
 
+    fn ensure_unacked(&mut self) {
+        if self.unacked.is_empty() {
+            self.unacked = (0..self.send_capacity as usize)
+                .map(|_| None)
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
+        }
+    }
+
+    fn ensure_pending(&mut self) {
+        if self.pending.is_empty() {
+            self.pending = vec![None; self.recv_capacity as usize].into_boxed_slice();
+        }
+    }
+
+    /// Heap bytes currently held by the two rings (0 until each ring's
+    /// first use; see the type-level note on lazy allocation).
+    #[cfg(test)]
+    pub(crate) fn ring_bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.pending) + std::mem::size_of_val(&*self.unacked)
+    }
+
     pub(crate) fn outstanding(&self, seq: u16) -> bool {
-        matches!(&self.unacked[seq as usize & (self.unacked.len() - 1)], Some((s, _)) if *s == seq)
+        !self.unacked.is_empty()
+            && matches!(&self.unacked[seq as usize & (self.unacked.len() - 1)], Some((s, _)) if *s == seq)
     }
 
     /// Messages sent but not yet acknowledged.
@@ -177,15 +213,16 @@ impl ReliableEndpoint {
         if message.is_empty() {
             return Err(ReliableError::EmptyMessage);
         }
-        if self.unacked_live.len() >= self.unacked.len() {
-            return Err(ReliableError::SendBufferFull(self.unacked.len()));
+        if self.unacked_live.len() >= self.send_capacity as usize {
+            return Err(ReliableError::SendBufferFull(self.send_capacity as usize));
         }
+        self.ensure_unacked();
         let seq = self.send_seq;
         let slot = seq as usize & (self.unacked.len() - 1);
         if self.unacked[slot].is_some() {
             // A live message a whole ring span behind would share this slot;
             // admitting another would make the two indistinguishable.
-            return Err(ReliableError::SendBufferFull(self.unacked.len()));
+            return Err(ReliableError::SendBufferFull(self.send_capacity as usize));
         }
         self.send_seq = self.send_seq.wrapping_add(1);
         let packet = self.build_packet(seq, message);
@@ -224,7 +261,7 @@ impl ReliableEndpoint {
 
         // Process the peer's acknowledgement of OUR packets, but only if
         // the peer has actually received something from us.
-        if flags & FLAG_ACK_VALID != 0 {
+        if flags & FLAG_ACK_VALID != 0 && !self.unacked.is_empty() {
             let mask = self.unacked.len() - 1;
             let ring = &mut self.unacked;
             self.unacked_live.retain(|seq| {
@@ -252,7 +289,7 @@ impl ReliableEndpoint {
             if seq == self.next_deliver {
                 delivered.push(payload.to_vec());
                 self.next_deliver = self.next_deliver.wrapping_add(1);
-                loop {
+                while !self.pending.is_empty() {
                     let slot = self.next_deliver as usize & (self.pending.len() - 1);
                     if self.pending[slot]
                         .as_ref()
@@ -266,10 +303,12 @@ impl ReliableEndpoint {
                     }
                 }
             } else if sequence_greater_than(seq, self.next_deliver)
-                && seq.wrapping_sub(self.next_deliver) < self.pending.len() as u16
+                && (seq.wrapping_sub(self.next_deliver) as usize) < self.recv_capacity as usize
             {
                 // Distance below the ring capacity means no two buffered
-                // sequences can share a slot.
+                // sequences can share a slot. First buffered message
+                // allocates the receive ring.
+                self.ensure_pending();
                 let slot = seq as usize & (self.pending.len() - 1);
                 if self.pending[slot].is_none() {
                     self.pending[slot] = Some((seq, payload.to_vec()));
@@ -314,6 +353,9 @@ impl ReliableEndpoint {
     /// carry the freshest ack state. Returns packets to send plus any
     /// sequences that exhausted `max_retries`.
     pub fn poll_resends(&mut self, now: u64) -> Resends {
+        if self.unacked_live.is_empty() {
+            return Resends::default();
+        }
         let interval = self.resend_interval;
         let max_retries = self.max_retries;
         let mut out = Resends::default();
@@ -370,16 +412,21 @@ mod tests {
     fn session_rings_cover_the_full_ack_window_across_wrap() {
         let mut tx = ReliableEndpoint::session(1);
         let mut rx = ReliableEndpoint::session(1);
-        let bytes = |ep: &ReliableEndpoint| {
-            std::mem::size_of_val(&*ep.pending) + std::mem::size_of_val(&*ep.unacked)
+        // Rings allocate lazily, so compare capacity bytes here and
+        // allocated bytes in `rings_allocate_lazily_on_first_use`.
+        let capacity_bytes = |ep: &ReliableEndpoint| {
+            ep.recv_capacity as usize * std::mem::size_of::<Option<(u16, Vec<u8>)>>()
+                + ep.send_capacity as usize * std::mem::size_of::<Option<(u16, SentMessage)>>()
         };
         let full = ReliableEndpoint::new(1, 1);
         println!(
-            "ring bytes: standalone {}, session {}",
-            bytes(&full),
-            bytes(&tx)
+            "ring capacity bytes: standalone {}, session {}",
+            capacity_bytes(&full),
+            capacity_bytes(&tx)
         );
-        assert!(bytes(&tx) * 32 < bytes(&full));
+        assert!(capacity_bytes(&tx) * 32 < capacity_bytes(&full));
+        assert_eq!(tx.ring_bytes(), 0);
+        assert_eq!(full.ring_bytes(), 0);
         tx.send_seq = u16::MAX - 15;
         rx.next_deliver = tx.send_seq;
         for _ in 0..4 {
@@ -410,11 +457,9 @@ mod tests {
         // gap. Ring slot storage is fixed regardless of s.
         let mut tx = ReliableEndpoint::session(8);
         let mut rx = ReliableEndpoint::session(8);
-        #[cfg(target_pointer_width = "64")]
-        assert_eq!(
-            std::mem::size_of_val(&*tx.pending) + std::mem::size_of_val(&*tx.unacked),
-            5_120
-        );
+        // Lazy rings: nothing allocated until first send / first gap.
+        assert_eq!(tx.ring_bytes(), 0);
+        assert_eq!(rx.ring_bytes(), 0);
         let mut batch = Vec::new();
         while tx.within_ack_horizon() {
             batch.push(tx.send(&[0; 1173], 0).unwrap());
@@ -440,8 +485,60 @@ mod tests {
                 .sum::<usize>(),
             32 * 1173
         );
+        // Each side allocated only the ring it used: tx the send ring,
+        // rx the receive ring. Together they are the old fixed 5,120.
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(tx.ring_bytes(), 3_072);
+            assert_eq!(rx.ring_bytes(), 2_048);
+        }
         tx.on_packet(&rx.make_ack(), 0).unwrap();
         assert_eq!(tx.unacked_count(), 1);
+    }
+
+    #[test]
+    fn rings_allocate_lazily_on_first_use() {
+        // A session endpoint used to allocate both rings (5,120 bytes
+        // on 64-bit) at construction, i.e. during the handshake, even
+        // if it never carried a reliable message. Now: construction,
+        // ack-only traffic and in-order delivery allocate no ring;
+        // the send ring appears on first send, the receive ring on
+        // the first message buffered behind a gap.
+        let mut tx = ReliableEndpoint::session(8);
+        let mut rx = ReliableEndpoint::session(8);
+        assert_eq!(tx.ring_bytes(), 0);
+        assert_eq!(rx.ring_bytes(), 0);
+        // Fresh-endpoint sweeps/lookups must not touch an empty ring.
+        assert!(!tx.outstanding(0));
+        assert!(tx.poll_resends(1_000).packets.is_empty());
+        assert_eq!(tx.ring_bytes(), 0);
+        // Ack-only packet: no ring on either side.
+        assert!(rx.on_packet(&tx.make_ack(), 0).unwrap().is_empty());
+        assert_eq!(rx.ring_bytes(), 0);
+        // First send allocates only the send ring.
+        let p0 = tx.send(b"zero", 0).unwrap();
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(tx.ring_bytes(), 3_072);
+        // In-order delivery allocates no receive ring.
+        assert_eq!(rx.on_packet(&p0, 0).unwrap(), [b"zero".to_vec()]);
+        assert_eq!(rx.ring_bytes(), 0);
+        // A gap (seq 2 before seq 1) allocates the receive ring, and
+        // filling the gap still delivers both in order.
+        let p1 = tx.send(b"one", 0).unwrap();
+        let p2 = tx.send(b"two", 0).unwrap();
+        assert!(rx.on_packet(&p2, 0).unwrap().is_empty());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(rx.ring_bytes(), 2_048);
+        assert_eq!(
+            rx.on_packet(&p1, 0).unwrap(),
+            [b"one".to_vec(), b"two".to_vec()]
+        );
+        // Standalone endpoints defer their much larger rings the same
+        // way (229,376 capacity bytes on 64-bit).
+        let mut full = ReliableEndpoint::new(8, 100);
+        assert_eq!(full.ring_bytes(), 0);
+        full.send(b"x", 0).unwrap();
+        assert!(full.ring_bytes() > 0);
     }
 
     use super::*;
